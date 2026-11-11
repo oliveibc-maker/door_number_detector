@@ -5,6 +5,30 @@ Scope: manual, one-time feasibility test on the approved inference target. No St
 View calls. No changes to the app default (`DETECTION_STRATEGY=sweep` stays).
 Source of decisions: `docs/research/local-vlm-runtime-comparison-2026-11-10.md`.
 
+## Results (measured 2026-11-11 on WSTPPORT402)
+
+Feasibility test **passed**:
+
+- llama.cpp b12110 `llama-server.exe` (win-cpu-x64) runs on Server 2019, CPU-only;
+  model `Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf` + `mmproj-...-Q8_0.gguf` load fine.
+- Contract calls: after prompt iteration, 3/3 responses were valid closed actions
+  (`{"type":"candidate","observation_ids":["o1"]}` on a synthetic facade whose OCR
+  observation already contained the number). Two prompt defects were found and fed
+  back into the app prompt: the model initially used an `"action"` key instead of
+  `"type"`, and pixel coordinates instead of normalized 0–1 boxes.
+- Cold latency per planner call: ~24–28 s (prompt eval ~29–32 ms/token ≈ 33 tok/s;
+  generation ~10.5 tok/s). Prompt caching makes identical repeats ~1.3 s, but the
+  planner varies history, so assume cold-call cost per step.
+- Disconnect cancels compute: Ctrl+C on curl produced `srv stop: cancel task` in the
+  server log and the single slot released within ~2–3 s; follow-up requests ran
+  normally. Direct loopback, no proxy — as required.
+- With `-np 1`, a cancelled or slow request briefly holds the slot and queues the
+  next one (observed as occasional multi-minute curl wall times). Bounded in the app
+  by one-job-at-a-time plus `LOCAL_VLM_TIMEOUT_SECONDS=300`.
+- Memory: `llama-server.exe` working set ~2.6 GB (2 709 680 K) with model loaded and
+  after inference — inside the ~4 GB envelope, leaving headroom for SQL Server growth.
+- The steps below are kept for re-runs (e.g. after a model or build change).
+
 ## What this validates
 
 1. The runtime installs and the model loads on Windows Server 2019, CPU-only.
@@ -23,12 +47,18 @@ Source of decisions: `docs/research/local-vlm-runtime-comparison-2026-11-10.md`.
 
 ## Step 1 — Download llama.cpp (Windows CPU build)
 
-1. Open <https://github.com/ggml-org/llama.cpp/releases>.
-2. From the latest release, download the Windows x64 CPU asset, e.g.
-   `llama-<version>-bin-win-cpu-x64.zip` (CPU-only; do **not** take CUDA/Vulkan
-   builds — 402 has no GPU).
-3. Extract to `C:\llama\` (contains `llama-server.exe`).
-4. Sanity check in `cmd`:
+Binaries are published on per-build tags, not the version page (v0.9.0 points to
+build `b12110`).
+
+1. Download **Windows x64 (CPU)**:
+   <https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-cpu-x64.zip>
+   (If the browser blocks it, from `cmd` on 402:
+   `curl.exe -L -o C:\llama.zip https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-cpu-x64.zip`)
+   Do **not** take the CUDA/Vulkan/ROCm/OpenVINO/SYCL variants — 402 has no GPU
+   and those builds need extra driver DLLs.
+2. Extract the **whole zip** to `C:\llama\` — `llama-server.exe` needs the bundled
+   DLLs beside it. (`tar -xf C:\llama.zip -C C:\llama` works on Server 2019.)
+3. Sanity check in `cmd`:
    ```cmd
    C:\llama\llama-server.exe --version
    ```

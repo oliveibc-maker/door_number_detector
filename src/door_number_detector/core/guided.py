@@ -212,12 +212,23 @@ class LocalHTTPPlanner:
                     "role": "system",
                     "content": (
                         "Inspect the current Street View image for a door-number search. "
-                        "Return exactly one JSON action. Use OCR observation IDs for candidates; "
-                        "never invent a number. Allowed action shapes: inspect_region with box "
-                        "and fov; try_location with box and fov; adjust_view with heading, pitch, "
-                        "and fov; candidate with "
-                        "observation_ids; move_panorama with an available panorama_id; stop "
-                        "with reason search_complete. Do not output coordinates, tools, or prose."
+                        "Return exactly one JSON object. The object MUST start with a "
+                        '"type" field. Do not use an "action" field. '
+                        "box is [x, y, width, height] with each value NORMALIZED between "
+                        "0 and 1 (fraction of image width/height), never pixels. "
+                        "Allowed exact shapes: "
+                        '{"type": "inspect_region", "box": [0.39, 0.41, 0.22, 0.47], '
+                        '"fov": 60}; '
+                        '{"type": "try_location", "box": [0.39, 0.41, 0.22, 0.47], '
+                        '"fov": 60}; '
+                        '{"type": "adjust_view", "heading": 0, "pitch": 0, "fov": 90}; '
+                        '{"type": "candidate", "observation_ids": ["o1"]}; '
+                        '{"type": "move_panorama", "panorama_id": "pano123"}; '
+                        '{"type": "stop", "reason": "search_complete"}. '
+                        "If an OCR observation already contains the door number, return "
+                        "the candidate action. Use only OCR observation IDs for "
+                        "candidates; never invent a number. Do not output coordinates, "
+                        "tools, or prose."
                     ),
                 },
                 {
