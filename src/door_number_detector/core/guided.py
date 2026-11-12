@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 import math
 import re
 from collections.abc import Mapping, Set
@@ -17,6 +18,8 @@ from PIL import Image
 
 from door_number_detector.core.candidate_selection import Candidate, CandidateSelector
 from door_number_detector.core.google_street_view import CameraPosition
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -187,6 +190,12 @@ class LocalHTTPPlanner:
         image_data = base64.b64encode(image_bytes).decode("ascii")
         context = {
             "view": {"heading": view.heading, "pitch": view.pitch, "fov": view.fov},
+            "available_observation_ids": [observation.identifier for observation in observations],
+            "candidate_observation_ids": [
+                observation.identifier
+                for observation in observations
+                if observation.candidate is not None
+            ],
             "ocr_observations": [
                 {
                     "id": observation.identifier,
@@ -202,11 +211,116 @@ class LocalHTTPPlanner:
             "history": history,
             "available_panoramas": available_panoramas,
         }
+        box_schema = {
+            "type": "array",
+            "items": {"type": "number", "minimum": 0, "maximum": 1},
+            "minItems": 4,
+            "maxItems": 4,
+        }
+        fov_schema = {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": min(120, view.fov),
+        }
+        action_schemas = []
+        if view.fov > 10:
+            action_schemas.append(
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": {"enum": ["inspect_region"]},
+                        "box": box_schema,
+                        "fov": {
+                            "type": "integer",
+                            "minimum": 10,
+                            "maximum": min(120, view.fov - 1),
+                        },
+                    },
+                    "required": ["type", "box", "fov"],
+                    "additionalProperties": False,
+                }
+            )
+        action_schemas.extend(
+            [
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": {"enum": ["try_location"]},
+                        "box": box_schema,
+                        "fov": fov_schema,
+                    },
+                    "required": ["type", "box", "fov"],
+                    "additionalProperties": False,
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": {"enum": ["adjust_view"]},
+                        "heading": {"type": "number", "minimum": 0, "maximum": 359.999},
+                        "pitch": {"type": "number", "minimum": -90, "maximum": 90},
+                        "fov": fov_schema,
+                    },
+                    "required": ["type", "heading", "pitch", "fov"],
+                    "additionalProperties": False,
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": {"enum": ["stop"]},
+                        "reason": {"enum": ["search_complete"]},
+                    },
+                    "required": ["type", "reason"],
+                    "additionalProperties": False,
+                },
+            ]
+        )
+        available_observation_ids = context["available_observation_ids"]
+        candidate_observation_ids = context["candidate_observation_ids"]
+        if candidate_observation_ids:
+            action_schemas.append(
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": {"enum": ["candidate"]},
+                        "observation_ids": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": available_observation_ids,
+                            },
+                            "minItems": 1,
+                            "maxItems": 8,
+                        },
+                    },
+                    "required": ["type", "observation_ids"],
+                    "additionalProperties": False,
+                }
+            )
+        available_panorama_ids = [panorama["id"] for panorama in available_panoramas]
+        if available_panorama_ids:
+            action_schemas.append(
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": {"enum": ["move_panorama"]},
+                        "panorama_id": {"type": "string", "enum": available_panorama_ids},
+                    },
+                    "required": ["type", "panorama_id"],
+                    "additionalProperties": False,
+                }
+            )
         request: dict[str, Any] = {
             "model": self.model,
             "temperature": 0,
             "max_tokens": 256,
-            "response_format": {"type": "json_object"},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "guided_action",
+                    "strict": True,
+                    "schema": {"anyOf": action_schemas},
+                },
+            },
             "messages": [
                 {
                     "role": "system",
@@ -222,13 +336,26 @@ class LocalHTTPPlanner:
                         '{"type": "try_location", "box": [0.39, 0.41, 0.22, 0.47], '
                         '"fov": 60}; '
                         '{"type": "adjust_view", "heading": 0, "pitch": 0, "fov": 90}; '
-                        '{"type": "candidate", "observation_ids": ["o1"]}; '
+                        '{"type": "candidate", "observation_ids": ["<copy exact candidate ID>"]}; '
                         '{"type": "move_panorama", "panorama_id": "pano123"}; '
                         '{"type": "stop", "reason": "search_complete"}. '
-                        "If an OCR observation already contains the door number, return "
-                        "the candidate action. Use only OCR observation IDs for "
-                        "candidates; never invent a number. Do not output coordinates, "
-                        "tools, or prose."
+                        "When a candidate observation visibly matches the door number in "
+                        "the image, return a candidate action immediately using its exact "
+                        "ID from candidate_observation_ids. Do not keep changing views after "
+                        "a visual match. If OCR candidates are absent or not visually "
+                        "confirmed, continue to an untried useful view instead of selecting "
+                        "a number. Ignore visible text that is not a door number, such as "
+                        "map labels or watermarks. "
+                        "For a candidate, copy exact IDs from available_observation_ids; "
+                        "never invent or reuse example IDs. At least one selected ID "
+                        "must be in candidate_observation_ids. If that list is empty, "
+                        "do not return a candidate action. You may include an available "
+                        "adjacent letter observation to compose a suffix. Do not output "
+                        "coordinates, tools, or prose. History includes a tried_views "
+                        "entry listing exact heading, pitch, and fov combinations "
+                        "already observed from this camera. Never request one of those "
+                        "combinations again. Do not repeat the same region inspection. "
+                        "If no useful new view remains, return stop with search_complete."
                     ),
                 },
                 {
@@ -347,6 +474,7 @@ def parse_action(
     allowed_location_ids: Set[str],
     allowed_panorama_ids: Set[str],
     allowed_observation_ids: Set[str],
+    allowed_candidate_observation_ids: Set[str] | None = None,
 ) -> GuidedAction:
     """Parse one closed planner action and bind references to observed evidence."""
     if not isinstance(value, Mapping):
@@ -397,6 +525,10 @@ def parse_action(
             raise ValueError("observation_ids must be unique")
         if not set(identifiers).issubset(allowed_observation_ids):
             raise ValueError("candidate must reference observed OCR evidence")
+        if allowed_candidate_observation_ids is not None and not set(identifiers).intersection(
+            allowed_candidate_observation_ids
+        ):
+            raise ValueError("candidate must include an OCR number candidate")
         return GuidedAction(kind, observation_ids=identifiers)
 
     if kind == "stop":
@@ -466,7 +598,7 @@ class GuidedSearch:
                 raise ValueError("initial_alternative_heading must be in [0, 360)")
             alternative_view = GuidedView(alternative_heading, pitch, 90)
         next_view: GuidedView | None = current_view
-        tried_views: set[tuple[object, ...]] = set()
+        tried_views: dict[tuple[object, ...], GuidedView] = {}
         current_camera = camera
         visited_panorama_ids = {camera.pano_id} if camera.pano_id is not None else set()
         discovered_from: set[str] = set()
@@ -478,6 +610,7 @@ class GuidedSearch:
         model_calls = 0
         panorama_moves = 0
         metadata_discoveries = 0
+        last_action_kind = "initial"
         current_image: Image.Image | None = None
         current_observations: tuple[OCRObservation, ...] = ()
 
@@ -500,8 +633,12 @@ class GuidedSearch:
                     return finish("image_budget_exhausted")
                 view_key = self._view_key(current_camera, next_view)
                 if view_key in tried_views:
+                    logger.warning(
+                        "Guided search stopped before repeating a view after planner action type=%s",
+                        last_action_kind,
+                    )
                     return finish("duplicate_view")
-                tried_views.add(view_key)
+                tried_views[view_key] = next_view
                 current_view = next_view
                 next_view = None
                 image_calls += 1
@@ -569,11 +706,27 @@ class GuidedSearch:
 
             try:
                 model_calls += 1
+                camera_key = self._view_key(current_camera, current_view)[:-3]
+                planner_history = [*history[-self._HISTORY_LIMIT :]]
+                planner_history.append(
+                    {
+                        "action": "tried_views",
+                        "views": [
+                            {
+                                "heading": tried_view.heading,
+                                "pitch": tried_view.pitch,
+                                "fov": tried_view.fov,
+                            }
+                            for key, tried_view in tried_views.items()
+                            if key[:-3] == camera_key
+                        ],
+                    }
+                )
                 raw_action = self.planner.plan(
                     image=current_image,
                     view=current_view,
                     observations=current_observations,
-                    history=tuple(history[-self._HISTORY_LIMIT :]),
+                    history=tuple(planner_history),
                     available_panoramas=tuple(
                         {
                             "id": panorama_id,
@@ -595,9 +748,37 @@ class GuidedSearch:
                     allowed_observation_ids={
                         observation.identifier for observation in current_observations
                     },
+                    allowed_candidate_observation_ids={
+                        observation.identifier
+                        for observation in current_observations
+                        if observation.candidate is not None
+                    },
                 )
-            except Exception:
+            except Exception as exc:
+                action_type = raw_action.get("type") if isinstance(raw_action, dict) else None
+                action_fields = sorted(raw_action) if isinstance(raw_action, dict) else []
+                logger.warning(
+                    "Rejected guided planner action during parsing: error=%s type=%r fields=%s",
+                    exc,
+                    action_type,
+                    action_fields,
+                )
                 return finish("invalid_action")
+            last_action_kind = action.kind
+            camera_key = self._view_key(current_camera, current_view)[:-3]
+            tried_view_count = sum(1 for key in tried_views if key[:-3] == camera_key)
+            candidate_observation_count = sum(
+                observation.candidate is not None for observation in current_observations
+            )
+            logger.info(
+                "Guided planner decision: action=%s fov=%s OCR observations=%s "
+                "candidate observations=%s tried views=%s",
+                action.kind,
+                current_view.fov,
+                len(current_observations),
+                candidate_observation_count,
+                tried_view_count,
+            )
 
             if cancel_event is not None and cancel_event.is_set():
                 return finish("cancelled")
@@ -605,12 +786,22 @@ class GuidedSearch:
             if action.kind == "inspect_region":
                 assert action.box is not None and action.fov is not None
                 if action.fov >= current_view.fov:
+                    logger.warning(
+                        "Rejected guided inspect_region action: requested fov=%s is not narrower than current fov=%s",
+                        action.fov,
+                        current_view.fov,
+                    )
                     return finish("invalid_action")
                 alternative_view = None
                 next_view = self._region_view(current_view, current_image, action)
             elif action.kind == "try_location":
                 assert action.fov is not None
                 if action.fov > current_view.fov:
+                    logger.warning(
+                        "Rejected guided try_location action: requested fov=%s is wider than current fov=%s",
+                        action.fov,
+                        current_view.fov,
+                    )
                     return finish("invalid_action")
                 alternative_view = None
                 next_view = self._region_view(current_view, current_image, action)
@@ -624,6 +815,13 @@ class GuidedSearch:
                 selected_candidates = self._selected_candidates(
                     current_observations, action.observation_ids
                 )
+                if not selected_candidates:
+                    logger.warning(
+                        "Guided candidate action selected no usable OCR candidates: "
+                        "selected observations=%s candidate observations=%s",
+                        len(action.observation_ids),
+                        candidate_observation_count,
+                    )
                 for candidate in selected_candidates:
                     key = (candidate.number, heading_offset, current_view.pitch, current_view.fov)
                     if key not in candidate_keys:
@@ -655,6 +853,7 @@ class GuidedSearch:
                 assert action.panorama_id is not None
                 neighbor = panorama_catalog.get(action.panorama_id)
                 if neighbor is None or action.panorama_id in visited_panorama_ids:
+                    logger.warning("Rejected guided move_panorama action: panorama is unavailable")
                     return finish("invalid_action")
                 current_camera = neighbor.camera
                 visited_panorama_ids.add(action.panorama_id)

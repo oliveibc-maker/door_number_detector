@@ -177,6 +177,14 @@ class GuidedActionTests(unittest.TestCase):
         )
 
         self.assertEqual(action.observation_ids, ("number", "letter"))
+        with self.assertRaisesRegex(ValueError, "OCR number candidate"):
+            parse_action(
+                {"type": "candidate", "observation_ids": ["letter"]},
+                allowed_location_ids=set(),
+                allowed_panorama_ids=set(),
+                allowed_observation_ids={"number", "letter"},
+                allowed_candidate_observation_ids={"number"},
+            )
         with self.assertRaises(ValueError):
             parse_action(
                 {"type": "candidate", "number": "20A"},
@@ -490,9 +498,9 @@ class LocalHTTPPlannerTests(unittest.TestCase):
 
         action = planner.plan(
             image=Image.new("RGB", (8, 8)),
-            view=GuidedView(90, 0, 90),
+            view=GuidedView(90, 0, 60),
             observations=(OCRObservation("image-1-ocr-1", Candidate("17", 91)),),
-            history=(),
+            history=({"action": "tried_views", "views": [{"heading": 90, "pitch": 0, "fov": 60}]},),
         )
 
         self.assertEqual(action, {"type": "stop", "reason": "search_complete"})
@@ -508,8 +516,73 @@ class LocalHTTPPlannerTests(unittest.TestCase):
         self.assertEqual(request["json"]["model"], "vision-model")
         user_content = request["json"]["messages"][1]["content"]
         self.assertIn("image-1-ocr-1", user_content[0]["text"])
+        request_context = json.loads(user_content[0]["text"])
+        self.assertEqual(request_context["available_observation_ids"], ["image-1-ocr-1"])
+        self.assertEqual(request_context["candidate_observation_ids"], ["image-1-ocr-1"])
+        self.assertEqual(
+            request_context["history"][0]["views"],
+            [{"heading": 90, "pitch": 0, "fov": 60}],
+        )
+        system_prompt = request["json"]["messages"][0]["content"]
+        self.assertIn("never invent or reuse example IDs", system_prompt)
+        self.assertIn("Never request one of those combinations again", system_prompt)
+        self.assertIn(
+            "When a candidate observation visibly matches the door number in the image, "
+            "return a candidate action",
+            system_prompt,
+        )
+        self.assertIn('"type": "candidate", "observation_ids"', system_prompt)
+        self.assertNotIn('"o1"', system_prompt)
         self.assertEqual(user_content[1]["type"], "image_url")
         self.assertIn("try_location", request["json"]["messages"][0]["content"])
+        response_schema = request["json"]["response_format"]["json_schema"]["schema"]
+        action_types = [
+            action_schema["properties"]["type"]["enum"][0]
+            for action_schema in response_schema["anyOf"]
+        ]
+        self.assertEqual(len(action_types), len(set(action_types)))
+        schemas_by_type = {
+            action_schema["properties"]["type"]["enum"][0]: action_schema
+            for action_schema in response_schema["anyOf"]
+        }
+        self.assertEqual(
+            set(schemas_by_type),
+            {"inspect_region", "try_location", "adjust_view", "stop", "candidate"},
+        )
+        self.assertEqual(
+            set(schemas_by_type["try_location"]["properties"]),
+            {"type", "box", "fov"},
+        )
+        self.assertEqual(schemas_by_type["inspect_region"]["properties"]["fov"]["maximum"], 59)
+        self.assertEqual(schemas_by_type["try_location"]["properties"]["fov"]["maximum"], 60)
+        self.assertEqual(
+            schemas_by_type["candidate"]["properties"]["observation_ids"]["items"]["enum"],
+            ["image-1-ocr-1"],
+        )
+
+    def test_candidate_action_is_omitted_when_ocr_has_no_number_candidate(self):
+        client = FakeHttpSession(FakeHttpResponse('{"type":"stop","reason":"search_complete"}'))
+        planner = LocalHTTPPlanner(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            "vision-model",
+            client_factory=lambda **options: client,
+        )
+
+        planner.plan(
+            image=Image.new("RGB", (8, 8)),
+            view=GuidedView(90, 0, 60),
+            observations=(OCRObservation("image-1-ocr-1", text="Google"),),
+            history=(),
+        )
+
+        request = client.calls[0][2]["json"]
+        context = json.loads(request["messages"][1]["content"][0]["text"])
+        self.assertEqual(context["candidate_observation_ids"], [])
+        schema = request["response_format"]["json_schema"]["schema"]
+        action_types = [
+            action_schema["properties"]["type"]["enum"][0] for action_schema in schema["anyOf"]
+        ]
+        self.assertNotIn("candidate", action_types)
 
     def test_rejects_non_loopback_endpoint(self):
         with self.assertRaises(ValueError):
