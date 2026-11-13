@@ -41,4 +41,4 @@ def read_excel_any(path: Path) -> pd.DataFrame:
     if preview.startswith(b"<?xml") or preview.startswith(b"<Workbook"):
         return read_spreadsheetml(path)
     engine = "openpyxl" if path.suffix.lower() == ".xlsx" else "xlrd"
-    return pd.read_excel(path, engine=engine)
+    return pd.read_excel(path, engine=engine, dtype={"NOME_COMPLETO_PORTA": str})

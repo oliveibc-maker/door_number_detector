@@ -67,6 +67,60 @@ class FakeMetrics:
 
 
 class BatchTests(unittest.TestCase):
+    def test_numeric_excel_label_matches_without_decimal_suffix(self):
+        dataframe = pd.DataFrame([{"NOME_COMPLETO_PORTA": 275, "LATITUDE": 0.1, "LONGITUDE": 0.2}])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workbook = root / "input.xlsx"
+            dataframe.to_excel(workbook, index=False)
+            result_path = run_excel_batch(
+                workbook,
+                root / "result.csv",
+                detector_instance=FakeDetector([_found(0.1, 0.2, "275")]),
+                metrics=FakeMetrics(),
+            )
+            with result_path.open(newline="", encoding="utf-8-sig") as output_file:
+                rows = list(csv.DictReader(output_file, delimiter=";"))
+        self.assertEqual(rows[0]["NOME_COMPLETO_PORTA"], "275")
+        self.assertEqual(rows[0]["MATCH"], "YES")
+
+    def test_batch_does_not_upcast_integer_label_to_coordinate_float(self):
+        dataframe = pd.DataFrame([{"NOME_COMPLETO_PORTA": 275, "LATITUDE": 0.1, "LONGITUDE": 0.2}])
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = run_detection_batch(
+                dataframe,
+                Path(directory) / "result.csv",
+                set(),
+                detector_instance=FakeDetector([_found(0.1, 0.2, "275")]),
+                metrics=FakeMetrics(),
+            )
+            with result_path.open(newline="", encoding="utf-8-sig") as output_file:
+                rows = list(csv.DictReader(output_file, delimiter=";"))
+        self.assertEqual(rows[0]["NOME_COMPLETO_PORTA"], "275")
+        self.assertEqual(rows[0]["MATCH"], "YES")
+
+    def test_excel_preserves_literal_dotted_and_leading_zero_labels(self):
+        dataframe = pd.DataFrame(
+            [
+                {"NOME_COMPLETO_PORTA": "00275", "LATITUDE": 0.1, "LONGITUDE": 0.2},
+                {"NOME_COMPLETO_PORTA": "275.0", "LATITUDE": 0.3, "LONGITUDE": 0.4},
+            ]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workbook = root / "input.xlsx"
+            dataframe.to_excel(workbook, index=False)
+            result_path = run_excel_batch(
+                workbook,
+                root / "result.csv",
+                detector_instance=FakeDetector([_found(0.1, 0.2, "275"), _found(0.3, 0.4, "275")]),
+                metrics=FakeMetrics(),
+            )
+            with result_path.open(newline="", encoding="utf-8-sig") as output_file:
+                rows = list(csv.DictReader(output_file, delimiter=";"))
+        self.assertEqual([row["NOME_COMPLETO_PORTA"] for row in rows], ["00275", "275.0"])
+        self.assertEqual([row["MATCH"] for row in rows], ["NO", "NO"])
+
     def test_matches_number_with_space_or_hyphen_before_letter(self):
         dataframe = pd.DataFrame(
             [

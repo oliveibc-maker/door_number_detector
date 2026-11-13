@@ -170,14 +170,15 @@ def run_detection_batch(
     cancelled_detection = False
 
     try:
-        for row_index, (_, row) in enumerate(rows_to_process.iterrows(), 1):
+        for row_index, values in enumerate(rows_to_process.itertuples(index=False, name=None), 1):
+            row = dict(zip(rows_to_process.columns, values))
             if cancel_event is not None and cancel_event.is_set():
                 logger.info("[%s/%s] Batch cancelled by user — stopping cleanly.", row_index, total)
                 break
 
             expected = str(row.get("NOME_COMPLETO_PORTA", "") or "").strip()
-            latitude = row.get("LATITUDE")
-            longitude = row.get("LONGITUDE")
+            latitude = row["LATITUDE"]
+            longitude = row["LONGITUDE"]
             prediction = None
             confidence = 0
             prediction_found = "NO"

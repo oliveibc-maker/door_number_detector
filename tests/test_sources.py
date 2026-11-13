@@ -48,7 +48,9 @@ class ExcelSourceTests(unittest.TestCase):
                 path.write_bytes(b"not parsed because read_excel is mocked")
                 with patch("pandas.read_excel", return_value=pd.DataFrame()) as read_excel:
                     read_excel_any(path)
-                read_excel.assert_called_once_with(path, engine=expected_engine)
+                read_excel.assert_called_once_with(
+                    path, engine=expected_engine, dtype={"NOME_COMPLETO_PORTA": str}
+                )
 
 
 class SqlServerSourceTests(unittest.TestCase):
