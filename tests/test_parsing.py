@@ -60,6 +60,15 @@ class OcrParsingTests(unittest.TestCase):
         self.assertEqual(parse_ocr_text("2024G 15"), ["15"])
         self.assertEqual(parse_ocr_text("G12"), ["G12"])
 
+    def test_phone_numbers_are_ignored(self):
+        for text in ("912345678", "Tel 912 345 678"):
+            with self.subTest(text=text):
+                self.assertEqual(parse_ocr_text(text), [])
+
+    def test_portuguese_postcodes_are_removed_before_door_number_parsing(self):
+        self.assertEqual(parse_ocr_text("1700-123 Lisboa"), [])
+        self.assertEqual(parse_ocr_text("1700-123 Lisboa 12"), ["12"])
+
     def test_empty_text_has_no_candidates(self):
         self.assertEqual(parse_ocr_text("no visible number"), [])
 
