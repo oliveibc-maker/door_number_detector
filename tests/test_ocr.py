@@ -1,10 +1,13 @@
+import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
 
 from door_number_detector.core.candidate_selection import Candidate
-from door_number_detector.core.ocr import DoorNumberOCR
+from door_number_detector.core.ocr import DoorNumberOCR, OCRSettings
 
 
 class FakeOcrReader:
@@ -138,6 +141,70 @@ class OcrServiceTests(unittest.TestCase):
         self.assertEqual(observations[0].box, (0.2, 0.25, 0.2, 0.05))
         self.assertEqual(observations[1].box, (0.45, 0.25, 0.05, 0.05))
         self.assertEqual([item.confidence for item in observations], [0.9, 0.8])
+
+    def test_upscale_setting_keeps_boxes_in_original_image_geometry(self):
+        number_box = [[60, 150], [120, 150], [120, 180], [60, 180]]
+        reader = FakeOcrReader([[number_box, ("20", 0.9)]])
+        service = DoorNumberOCR(reader=reader, settings=OCRSettings(upscale=3))
+        image = Image.fromarray(np.zeros((200, 100, 3), dtype=np.uint8), mode="RGB")
+
+        observations = service.extract_observations(image)
+
+        self.assertEqual(reader.image_shapes, [(600, 300, 3)])
+        self.assertEqual(observations[0].box, (0.2, 0.25, 0.2, 0.05))
+
+    def test_sweep_scan_keeps_fixed_2x_upscale(self):
+        reader = FakeOcrReader([[]])
+        service = DoorNumberOCR(reader=reader, settings=OCRSettings(upscale=3))
+
+        service.extract_door_number(Image.new("RGB", (50, 100)))
+
+        self.assertEqual(reader.image_shapes, [(200, 100, 3)])
+
+    def test_settings_are_passed_to_paddleocr(self):
+        captured = {}
+
+        class FakePaddleOCR:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        settings = OCRSettings(
+            det_db_thresh=0.1,
+            det_db_box_thresh=0.3,
+            det_db_unclip_ratio=2.0,
+            det_limit_side_len=1920,
+        )
+        with patch.dict(sys.modules, {"paddleocr": SimpleNamespace(PaddleOCR=FakePaddleOCR)}):
+            DoorNumberOCR(settings=settings)
+
+        self.assertEqual(captured["det_db_thresh"], 0.1)
+        self.assertEqual(captured["det_db_box_thresh"], 0.3)
+        self.assertEqual(captured["det_db_unclip_ratio"], 2.0)
+        self.assertEqual(captured["det_limit_side_len"], 1920)
+
+    def test_default_settings_match_previous_reader(self):
+        self.assertEqual(
+            OCRSettings(),
+            OCRSettings(
+                upscale=2,
+                det_db_thresh=0.2,
+                det_db_box_thresh=0.4,
+                det_db_unclip_ratio=1.5,
+                det_limit_side_len=960,
+            ),
+        )
+
+    def test_invalid_settings_are_rejected(self):
+        for kwargs in (
+            {"upscale": 0},
+            {"upscale": 5},
+            {"det_db_thresh": 0},
+            {"det_db_box_thresh": 1},
+            {"det_db_unclip_ratio": 0.5},
+            {"det_limit_side_len": 100},
+        ):
+            with self.subTest(**kwargs), self.assertRaises(ValueError):
+                OCRSettings(**kwargs)
 
 
 if __name__ == "__main__":

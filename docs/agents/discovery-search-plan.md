@@ -517,11 +517,11 @@ answers were unchanged (3 correct, 1 wrong) while images rose to p50 18 and p90
   at the target heading. It may be a registry error, but no gate separates it
   from the correct answers on this set.
 - Next work, in order:
-  1. **Offline OCR coverage plan (no spend).** Write a separate plan for
-     PaddleOCR on the stored dev images. Add replay flags for OCR parameters
-     (upscale factor, `det_db_thresh`, `det_db_box_thresh`, crop padding,
-     zoom FOV) and measure `label_in_capture` with `--pixel-ocr`. Success means
-     more labels read in the capture without new wrong answers.
+  1. **Offline OCR coverage plan (no spend).** See
+     `docs/agents/ocr-coverage-plan.md`. The `core.ocr_eval` tool reruns
+     PaddleOCR with chosen settings on the stored dev images and counts how
+     often the label is read. Success means more labels read without new
+     repeated distractor numbers.
   2. **N3 larger dev set (needs approved `ID_RUA` values, ≤ EUR 51.20).** It is
      still needed for the 5% gate, whatever the OCR plan finds.
 

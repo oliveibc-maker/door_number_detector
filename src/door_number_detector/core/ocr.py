@@ -25,8 +25,43 @@ class OCRReading:
     number_candidates: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class OCRSettings:
+    """PaddleOCR detection settings; defaults reproduce the current production reader."""
+
+    upscale: int = 2
+    det_db_thresh: float = 0.2
+    det_db_box_thresh: float = 0.4
+    det_db_unclip_ratio: float = 1.5
+    det_limit_side_len: int = 960
+
+    def __post_init__(self) -> None:
+        if isinstance(self.upscale, bool) or not isinstance(self.upscale, int):
+            raise ValueError("upscale must be an integer")
+        if not 1 <= self.upscale <= 4:
+            raise ValueError("upscale must be in [1, 4]")
+        for name in ("det_db_thresh", "det_db_box_thresh"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or not 0 < value < 1:
+                raise ValueError(f"{name} must be in (0, 1)")
+        if not math.isfinite(self.det_db_unclip_ratio) or not 1 <= self.det_db_unclip_ratio <= 4:
+            raise ValueError("det_db_unclip_ratio must be in [1, 4]")
+        if (
+            isinstance(self.det_limit_side_len, bool)
+            or not isinstance(self.det_limit_side_len, int)
+            or not 320 <= self.det_limit_side_len <= 4096
+        ):
+            raise ValueError("det_limit_side_len must be an integer in [320, 4096]")
+
+
 class DoorNumberOCR:
-    def __init__(self, reader=None, logger: logging.Logger | None = None):
+    def __init__(
+        self,
+        reader=None,
+        logger: logging.Logger | None = None,
+        settings: OCRSettings | None = None,
+    ):
+        self.settings = settings or OCRSettings()
         if reader is None:
             os.environ["FLAGS_use_mkldnn"] = "0"
             os.environ["PADDLE_DISABLE_MKLDNN"] = "1"
@@ -42,8 +77,10 @@ class DoorNumberOCR:
                 use_angle_cls=True,
                 use_gpu=False,
                 show_log=False,
-                det_db_thresh=0.2,
-                det_db_box_thresh=0.4,
+                det_db_thresh=self.settings.det_db_thresh,
+                det_db_box_thresh=self.settings.det_db_box_thresh,
+                det_db_unclip_ratio=self.settings.det_db_unclip_ratio,
+                det_limit_side_len=self.settings.det_limit_side_len,
             )
         self.reader = reader
         self.logger = logger or logging.getLogger(__name__)
@@ -74,7 +111,8 @@ class DoorNumberOCR:
         if mask_watermark and watermark_height and watermark_width:
             cv_image[height - watermark_height :, :watermark_width] = 0
             cv_image[height - watermark_height :, -watermark_width:] = 0
-        scan_image = self._upscale(cv_image, scale=2)
+        scale = self.settings.upscale
+        scan_image = self._upscale(cv_image, scale=scale) if scale > 1 else cv_image
         ocr_result = self.reader.ocr(scan_image)
         if not ocr_result:
             return []
@@ -99,7 +137,7 @@ class DoorNumberOCR:
             if not math.isfinite(confidence) or not 0 <= confidence <= 1:
                 continue
             try:
-                points = [(float(point[0]) / 2, float(point[1]) / 2) for point in polygon]
+                points = [(float(point[0]) / scale, float(point[1]) / scale) for point in polygon]
             except (TypeError, ValueError, IndexError):
                 continue
             if not points or any(not math.isfinite(axis) for point in points for axis in point):
@@ -129,6 +167,7 @@ class DoorNumberOCR:
         if watermark_height and watermark_width:
             cv_image[height - watermark_height :, :watermark_width] = 0
             cv_image[height - watermark_height :, -watermark_width:] = 0
+        # The sweep keeps its fixed 2x scan; OCRSettings.upscale applies to guided observations.
         scan_image = self._upscale(cv_image, scale=2)
         candidates: list[Candidate] = []
 

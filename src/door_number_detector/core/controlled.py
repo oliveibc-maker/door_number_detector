@@ -82,13 +82,15 @@ def initial_views(
     ]
 
 
-def crop_pixel_box(region, image: Image.Image) -> tuple[int, int, int, int]:
+def crop_pixel_box(
+    region, image: Image.Image, *, padding: float = 0.1
+) -> tuple[int, int, int, int]:
     left, top, width, height = _normalized_box(region)
     return (
-        max(0, math.floor((left - width * 0.1) * image.width)),
-        max(0, math.floor((top - height * 0.1) * image.height)),
-        min(image.width, math.ceil((left + width * 1.1) * image.width)),
-        min(image.height, math.ceil((top + height * 1.1) * image.height)),
+        max(0, math.floor((left - width * padding) * image.width)),
+        max(0, math.floor((top - height * padding) * image.height)),
+        min(image.width, math.ceil((left + width * (1 + padding)) * image.width)),
+        min(image.height, math.ceil((top + height * (1 + padding)) * image.height)),
     )
 
 

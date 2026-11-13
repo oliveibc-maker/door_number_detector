@@ -1,0 +1,102 @@
+# Plan: offline OCR coverage on the stored dev images
+
+Created: 2026-11-13. Audience: the implementing agent and the user on 402.
+Follows `docs/agents/discovery-search-plan.md` ("Decision after N2b").
+
+## Why
+
+On the 17-row dev capture, PaddleOCR never reads the registry label in any of
+the ~30 captured frames and crops for 9–10 addresses. More search budget changed
+nothing. OCR coverage is the main limit on recall, so tune OCR offline on the
+510 stored images before any more Street View spend.
+
+## Hypotheses
+
+1. **Detection runs at lower resolution than the scan.** Frames are 640 px and
+   are upscaled 2x to 1280 px, but PaddleOCR 2.7 shrinks the detection input to
+   `det_limit_side_len` (default 960). Small plaques may be lost before
+   detection. Try 1280 and 1920.
+2. **A 3x upscale helps small digits** only if detection is allowed to use it
+   (pair with `det_limit_side_len` 1920).
+3. **Lower detection thresholds find faint text** (`det_db_thresh`,
+   `det_db_box_thresh`), at the risk of more distractor numbers.
+4. **Wider text boxes help recognition** of tightly cropped digits
+   (`det_db_unclip_ratio` 2.0).
+5. **More crop padding helps** crop OCR of plaques near box edges
+   (`crop padding` 0.2–0.3).
+
+Zoom FOV cannot be tuned offline: new zoom views need new Street View images.
+
+## Tool (done)
+
+`python -m door_number_detector.core.ocr_eval MANIFEST --allow-image-files`
+reruns OCR on every stored frame and on crops of the regions that OCR proposes.
+It makes no network calls and prints counts only. Flags: `--upscale`,
+`--det-db-thresh`, `--det-db-box-thresh`, `--det-db-unclip-ratio`,
+`--det-limit-side-len`, `--crop-padding`, `--max-regions-per-view`,
+`--confidence-threshold`, `--summary-only`. `OCRSettings` defaults reproduce the
+production reader; `crop_pixel_box(padding=0.1)` is unchanged by default; the
+sweep keeps its fixed 2x scan.
+
+Summary metrics (scored = labelled cases with one parseable label):
+
+| Metric | Meaning |
+|---|---|
+| `label_read` | Label read in any frame or crop, any confidence (recall ceiling). |
+| `label_at_threshold` | Label read at or above the threshold in at least 1 image. |
+| `label_at_threshold_2plus` | ... in at least 2 images, so agreement could accept it. |
+| `cases_with_distractor_at_threshold_2plus` | Cases where another number reaches the threshold in 2+ images (wrong-answer risk). |
+| `median_seconds_per_case`, `p90_seconds_per_case` | OCR time for all stored images of a case. |
+
+## Step O1 — Baseline (USER, no spend)
+
+Run the defaults. `label_read` should be close to the replay diagnostic
+`label_in_capture` = 7; small differences come from re-proposing crop regions.
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\dev-capture\manifest.json --allow-image-files --summary-only
+```
+
+## Step O2 — One knob at a time (USER, no spend)
+
+Compare each run with O1. Share summaries only.
+
+| Run | Flags |
+|---|---|
+| O2a | `--det-limit-side-len 1280` |
+| O2b | `--det-limit-side-len 1920` |
+| O2c | `--upscale 3 --det-limit-side-len 1920` |
+| O2d | `--det-db-thresh 0.1 --det-db-box-thresh 0.3` |
+| O2e | `--det-db-unclip-ratio 2.0` |
+| O2f | `--crop-padding 0.3` |
+
+Then combine the helpful knobs in one run.
+
+## Decision rule
+
+Pick the setting with the most `label_at_threshold_2plus`, then `label_read`,
+among those that do not raise `cases_with_distractor_at_threshold_2plus` above
+the baseline. Reject any setting whose median time per case is more than 3x the
+baseline (criterion 4 allows p95 ≤ 120 s per address, including network).
+
+If no setting raises `label_read` by at least 2 cases, OCR parameters are not
+the lever on this set. Then the remaining options are a different recognizer
+(out of scope here) or a larger dev set to confirm the pattern (N3).
+
+## Step O3 — Apply and verify (agent, then USER)
+
+1. Add `--upscale`, `--det-*` and `--crop-padding` to replay's `--pixel-ocr`
+   mode, and run the search replay with the chosen settings. New OCR boxes may
+   ask for zoom views that were never captured; treat coverage below 17/17 as
+   inconclusive, not as a failure.
+2. If the search replay improves correct answers without more wrong ones, add
+   the chosen values to `Config` (with `GUIDED_OCR_*` keys, defaults unchanged
+   until the larger dev set confirms them) and wire them into the guided path
+   only. The sweep's OCR must not change.
+3. Commit: `feat(guided): make guided ocr settings configurable`.
+
+## Out of scope
+
+- A different OCR model or PaddleOCR upgrade (separate plan, dependency change).
+- New Street View capture (zoom FOV); that waits for N3.
+- Any change to sweep OCR or to the 5% acceptance gate.
