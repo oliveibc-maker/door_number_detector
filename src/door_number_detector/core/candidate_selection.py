@@ -124,3 +124,55 @@ class CandidateSelector:
             "Keeping suspicious candidate '%s' without a qualified alternative.", winner.number
         )
         return winner
+
+
+class AgreementSelector(CandidateSelector):
+    def __init__(
+        self,
+        confidence_threshold: int,
+        *,
+        min_views: int = 2,
+        single_view_confidence: int = 99,
+        logger: logging.Logger | None = None,
+    ):
+        super().__init__(confidence_threshold, logger)
+        if isinstance(min_views, bool) or not isinstance(min_views, int) or min_views <= 0:
+            raise ValueError("min_views must be a positive integer")
+        if (
+            isinstance(single_view_confidence, bool)
+            or not isinstance(single_view_confidence, int)
+            or not 1 <= single_view_confidence <= 100
+        ):
+            raise ValueError("single_view_confidence must be in [1, 100]")
+        self.min_views = min_views
+        self.single_view_confidence = single_view_confidence
+
+    def support(self, number: str, candidates: list[Candidate]) -> int:
+        return sum(
+            candidate.number == number and candidate.confidence >= self.confidence_threshold
+            for candidate in candidates
+        )
+
+    def select(self, candidates: list[Candidate]) -> Decision | None:
+        if not candidates:
+            return None
+        ranked = sorted(
+            candidates,
+            key=lambda candidate: (
+                self.support(candidate.number, candidates),
+                candidate.confidence,
+                -abs(candidate.heading_offset or 0),
+                len(candidate.number),
+            ),
+            reverse=True,
+        )
+        chosen = self._swap_suspicious(ranked)
+        support = self.support(chosen.number, candidates)
+        accepted = self._qualifies(chosen) and (
+            support >= self.min_views
+            or (
+                chosen.confidence >= self.single_view_confidence
+                and self._suspicion(chosen.number) is Suspicion.CLEAN
+            )
+        )
+        return Decision(chosen, accepted)

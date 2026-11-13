@@ -1,6 +1,7 @@
 import unittest
 
 from door_number_detector.core.candidate_selection import (
+    AgreementSelector,
     Candidate,
     CandidateSelector,
     Decision,
@@ -154,6 +155,41 @@ class CandidateSelectorTests(unittest.TestCase):
                                 self.selector.select(candidates),
                                 accepted(self.selector.best(candidates)),
                             )
+
+
+class AgreementSelectorTests(unittest.TestCase):
+    def setUp(self):
+        self.selector = AgreementSelector(confidence_threshold=70)
+
+    def test_single_view_below_exception_confidence_is_rejected(self):
+        decision = self.selector.select([candidate("17", 98)])
+
+        self.assertEqual(decision, Decision(candidate("17", 98), accepted=False))
+
+    def test_two_independent_views_agreeing_are_accepted(self):
+        result = self.selector.select([candidate("17", 80, -10), candidate("17", 85, 10)])
+
+        self.assertEqual(result, accepted(candidate("17", 85, 10)))
+
+    def test_single_view_exception_requires_high_confidence_and_clean_number(self):
+        self.assertEqual(
+            self.selector.select([candidate("17", 99)]), accepted(candidate("17", 99))
+        )
+        self.assertEqual(
+            self.selector.select([candidate("2024", 99)]),
+            Decision(candidate("2024", 99), accepted=False),
+        )
+
+    def test_equal_support_and_confidence_prefers_smaller_heading_offset(self):
+        result = self.selector.select([candidate("12", 90, 20), candidate("14", 90, 5)])
+
+        self.assertEqual(result, Decision(candidate("14", 90, 5), accepted=False))
+
+    def test_invalid_agreement_limits_are_rejected(self):
+        with self.assertRaises(ValueError):
+            AgreementSelector(70, min_views=0)
+        with self.assertRaises(ValueError):
+            AgreementSelector(70, single_view_confidence=101)
 
 
 if __name__ == "__main__":
