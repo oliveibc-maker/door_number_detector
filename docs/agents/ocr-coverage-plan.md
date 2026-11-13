@@ -122,8 +122,20 @@ Test this before more tuning: for the 10 addresses whose label is never read,
 capture a fixed FOV 15 grid around the target heading (offsets −30 to +30 in
 10° steps, pitch 0 and 10; 14 images each), then run `ocr_eval` on it.
 
-- Cost: 10 × 14 × EUR 0.0064 = EUR 0.90. Needs a `--grid` capture mode and the
-  user's approval of the spend.
+- Cost: 10 × 14 × EUR 0.0064 = EUR 0.90 for far cameras; close cameras face
+  both street sides, so up to 28 images. Spend approved by the user on
+  2026-11-13. Tool: `core.grid_capture` (no metadata calls; preview without
+  `--confirm-spend`).
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.grid_capture C:\dnd\data\eval\dev-capture\manifest.json --output C:\dnd\data\eval\grid-capture --only-unread
+```
+
+Then, with the previewed cost confirmed, add `--confirm-spend`, and evaluate:
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\grid-capture\manifest.json --allow-image-files --summary-only
+```
 - If the grid reads several of the 10 labels, add an OCR-independent zoom sweep
   to the search (a few FOV 15 views at the target heading) and re-capture N3
   with it.
