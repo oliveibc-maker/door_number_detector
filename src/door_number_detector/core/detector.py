@@ -10,12 +10,14 @@ import numpy as np
 
 from door_number_detector.core.candidate_selection import Candidate, CandidateSelector
 from door_number_detector.core.config import Config
+from door_number_detector.core.controlled import ControlledSearch
 from door_number_detector.core.database import DatabaseManager
 from door_number_detector.core.google_street_view import NoImageryAvailable, StreetViewFetcher
 from door_number_detector.core.guided import GuidedSearch, LocalHTTPPlanner, SearchLimits
 from door_number_detector.core.models import DetectionOutcome, DetectionResult
 from door_number_detector.core.ocr import DoorNumberOCR
 from door_number_detector.core.outcomes import OUTCOME_DETAILS
+from door_number_detector.core.perception import LocalHTTPPerception
 from door_number_detector.core.redaction import redact_api_key
 from door_number_detector.core.sweep import StreetViewSweep
 
@@ -34,6 +36,7 @@ class DoorNumberDetector:
         street_view_fetcher=None,
         ocr_engine=None,
         guided_planner=None,
+        guided_perception=None,
         debug_root: Path | None = None,
     ):
         self.config = config if config is not None else Config(env_path)
@@ -59,19 +62,25 @@ class DoorNumberDetector:
             )
         )
         self._local_vlm_planner: LocalHTTPPlanner | None = None
-        if guided_planner is None and self.detection_strategy == "guided":
+        if guided_planner is not None and guided_perception is not None:
+            raise ValueError("Inject either a guided planner or perception reader, not both")
+        if (
+            guided_planner is None
+            and guided_perception is None
+            and self.detection_strategy == "guided"
+        ):
             chat_url = getattr(self.config, "local_vlm_chat_url", "")
             model = getattr(self.config, "local_vlm_model", "")
             if bool(chat_url) != bool(model):
                 raise ValueError("Set both LOCAL_VLM_CHAT_URL and LOCAL_VLM_MODEL for guided mode.")
             if not chat_url or not model:
                 raise ValueError("Guided strategy requires a configured local planner.")
-            self._local_vlm_planner = LocalHTTPPlanner(
+            self._local_vlm_planner = LocalHTTPPerception(
                 chat_url,
                 model,
                 timeout=getattr(self.config, "local_vlm_timeout_seconds", 300),
             )
-            guided_planner = self._local_vlm_planner
+            guided_perception = self._local_vlm_planner
 
         self.ocr = DoorNumberOCR(reader=ocr_engine, logger=logger)
         self.candidate_selector = CandidateSelector(self.config.confidence_threshold, logger)
@@ -82,11 +91,12 @@ class DoorNumberDetector:
             debug=self.config.debug,
             logger=logger,
         )
+        search_type = ControlledSearch if guided_perception is not None else GuidedSearch
         self.guided_search = (
-            GuidedSearch(
+            search_type(
                 self.street_view,
                 self.ocr,
-                guided_planner,
+                guided_perception if guided_perception is not None else guided_planner,
                 self.candidate_selector,
                 limits=SearchLimits(
                     max_images=getattr(self.config, "guided_max_images", 12),
@@ -97,7 +107,7 @@ class DoorNumberDetector:
                     ),
                 ),
             )
-            if guided_planner is not None
+            if guided_planner is not None or guided_perception is not None
             else None
         )
         logger.info("Door Number Detector initialized (OCR engine: PaddleOCR)")
@@ -223,6 +233,8 @@ class DoorNumberDetector:
                         initial_heading=_base_heading,
                         initial_pitch=pitch if pitch is not None else 0,
                         initial_alternative_heading=initial_alternative_heading,
+                        target_latitude=latitude,
+                        target_longitude=longitude,
                         cancel_event=cancel_event,
                     )
                     logger.info(

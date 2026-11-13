@@ -107,7 +107,14 @@ class DetectorDependencyTests(unittest.TestCase):
         cls.data_directory.cleanup()
 
     def _make_detector(
-        self, database, street_view, ocr, *, detection_strategy="sweep", guided_planner=None
+        self,
+        database,
+        street_view,
+        ocr,
+        *,
+        detection_strategy="sweep",
+        guided_planner=None,
+        guided_perception=None,
     ):
         return self.detector_type(
             config=SimpleNamespace(
@@ -121,6 +128,7 @@ class DetectorDependencyTests(unittest.TestCase):
             ocr_engine=ocr,
             debug_root=Path(self.data_directory.name) / "debug",
             guided_planner=guided_planner,
+            guided_perception=guided_perception,
         )
 
     def test_detector_uses_injected_services_for_sweep_and_persistence(self):
@@ -283,6 +291,29 @@ class DetectorDependencyTests(unittest.TestCase):
         self.assertEqual((result.image_calls, result.metadata_calls), (1, 1))
         self.assertEqual(len(street_view.requests), 1)
         self.assertEqual(database.saved[0]["outcome"], DetectionOutcome.FOUND)
+
+    def test_application_controlled_guided_search_preserves_result_contract(self):
+        class Perception:
+            def locate_regions(self, *args, **kwargs):
+                raise AssertionError("confident OCR must not need a model call")
+
+        database = FakeDatabase()
+        street_view = FakeStreetView()
+        detector = self._make_detector(
+            database,
+            street_view,
+            FakeOCR([page(("17", 0.95))]),
+            detection_strategy="guided",
+            guided_perception=Perception(),
+        )
+        try:
+            result = detector.detect_door_number(41.0, -8.0, heading=90)
+        finally:
+            detector.close()
+        self.assertEqual(result.outcome, DetectionOutcome.FOUND)
+        self.assertEqual((result.door_number, result.confidence), ("17", 95))
+        self.assertEqual((result.image_calls, result.metadata_calls), (1, 1))
+        self.assertEqual(len(database.saved), 1)
 
     def test_guided_strategy_without_a_planner_fails_as_an_existing_outcome(self):
         with self.assertRaisesRegex(ValueError, "requires a configured local planner"):

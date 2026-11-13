@@ -50,6 +50,19 @@ def _street_view_frame(with_door_number, door_at_bottom=False):
 
 
 class OcrServiceTests(unittest.TestCase):
+    def test_crop_observations_do_not_mask_plaque_corners(self):
+        class CornerReader:
+            def ocr(self, image):
+                self.bottom_left = image[-1, 0].tolist()
+                self.bottom_right = image[-1, -1].tolist()
+                return [[]]
+
+        reader = CornerReader()
+        service = DoorNumberOCR(reader=reader)
+        service.extract_crop_observations(Image.new("RGB", (100, 100), "white"))
+        self.assertEqual(reader.bottom_left, [255, 255, 255])
+        self.assertEqual(reader.bottom_right, [255, 255, 255])
+
     def test_upscales_image_and_returns_every_parsed_candidate(self):
         box = [[0, 0], [1, 0], [1, 1], [0, 1]]
         reader = FakeOcrReader(

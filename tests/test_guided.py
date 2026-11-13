@@ -11,8 +11,10 @@ from PIL import Image
 
 from door_number_detector.core.candidate_selection import Candidate, CandidateSelector
 from door_number_detector.core.config import Config
+from door_number_detector.core.controlled import ControlledSearch
 from door_number_detector.core.google_street_view import CameraPosition, PanoramaNeighbor
 from door_number_detector.core.guided import (
+    GuidedAction,
     GuidedSearch,
     GuidedView,
     LocalHTTPPlanner,
@@ -21,6 +23,7 @@ from door_number_detector.core.guided import (
     parse_action,
 )
 from door_number_detector.core.ocr import OCRReading
+from door_number_detector.core.perception import LocalHTTPPerception
 
 
 class FakeStreetView:
@@ -34,7 +37,7 @@ class FakeStreetView:
         self.requests.append((camera, heading, pitch, fov))
         return self.images.popleft() if self.images else Image.new("RGB", (100, 100))
 
-    def find_neighbor_cameras(self, camera, *, heading, max_probes):
+    def find_neighbor_cameras(self, camera, *, heading, max_probes, cancel_event=None):
         if camera.pano_id is None:
             return []
         probes = min(max_probes, 4)
@@ -118,6 +121,359 @@ class FakeHttpSession:
     def stream(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
         return self.response
+
+
+class ScriptedPerception:
+    def __init__(self, regions=(), text=None):
+        self.regions = regions
+        self.text = text
+        self.calls = []
+
+    def locate_regions(self, image, *, cancel_event=None):
+        self.calls.append(("locate", image.size))
+        return self.regions
+
+    def read_crop(self, image, *, cancel_event=None):
+        self.calls.append(("read", image.size))
+        return self.text
+
+
+class ControlledSearchTests(unittest.TestCase):
+    def test_diagnostics_report_counts_without_ocr_or_model_text(self):
+        with self.assertLogs("door_number_detector.core.controlled", level="INFO") as logs:
+            ControlledSearch(
+                FakeStreetView(),
+                FakeOcr([Candidate("987654", 40)]),
+                ScriptedPerception(((0.2, 0.2, 0.3, 0.3),), "private model text"),
+                CandidateSelector(99),
+                limits=SearchLimits(max_images=1),
+            ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        output = "\n".join(logs.output)
+        self.assertIn("regions=1", output)
+        self.assertIn("Guided crop OCR", output)
+        self.assertNotIn("987654", output)
+        self.assertNotIn("private model text", output)
+
+    def test_panorama_moves_do_not_discard_pending_original_views(self):
+        camera = CameraPosition(0, 0, None, False, "start")
+        neighbor = CameraPosition(0.0001, 0, None, False, "neighbor")
+        street_view = FakeStreetView()
+        street_view.neighbors = [PanoramaNeighbor(neighbor, 11, 0)]
+
+        class ViewOcr:
+            def extract_door_number(self, image):
+                requested_camera, heading, _, fov = street_view.requests[-1]
+                if requested_camera == camera and heading == 120 and fov == 60:
+                    return [Candidate("62", 99)]
+                return []
+
+        result = ControlledSearch(
+            street_view,
+            ViewOcr(),
+            ScriptedPerception(),
+            CandidateSelector(99),
+        ).run(camera, initial_heading=90)
+
+        self.assertEqual(result.stop_reason, "candidate_found")
+        self.assertEqual(result.candidates[0].number, "62")
+        self.assertEqual(result.panorama_moves, 0)
+        self.assertEqual(result.image_calls, 3)
+
+    def test_neighbor_fallbacks_are_processed_before_another_panorama_move(self):
+        camera = CameraPosition(0, 0, None, False, "start")
+        first = CameraPosition(0.0001, 0, None, False, "first")
+        second = CameraPosition(0, 0.0002, None, False, "second")
+        street_view = FakeStreetView()
+        street_view.neighbors = [PanoramaNeighbor(first, 11, 0), PanoramaNeighbor(second, 22, 90)]
+        result = ControlledSearch(
+            street_view,
+            FakeOcr([Candidate("1920", 40)]),
+            ScriptedPerception(),
+            CandidateSelector(99),
+        ).run(camera, initial_heading=90)
+
+        first_requests = [request for request in street_view.requests if request[0] == first]
+        self.assertEqual(len(first_requests), 3)
+        self.assertEqual(result.image_calls, 12)
+        self.assertEqual(result.panorama_moves, 2)
+
+    def test_native_canvas_box_targets_source_plaque_for_crop_ocr(self):
+        image = Image.new("RGB", (640, 640), "white")
+        image.paste((255, 0, 0), (100, 300, 220, 380))
+
+        class PlaqueOcr:
+            def extract_observations(self, image):
+                return []
+
+            def extract_crop_observations(self, image):
+                center = image.getpixel((image.width // 2, image.height // 2))
+                if center == (255, 0, 0):
+                    return [OCRReading("62", 0.99, (0.1, 0.1, 0.5, 0.5), ("62",))]
+                return []
+
+        perception = LocalHTTPPerception("http://127.0.0.1:8081/v1/chat/completions", "test")
+        perception._perceive = lambda *args: {"boxes": [[138, 418, 310, 535]]}
+        result = ControlledSearch(
+            FakeStreetView(images=[image]),
+            PlaqueOcr(),
+            perception,
+            CandidateSelector(99),
+            limits=SearchLimits(max_images=1),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.stop_reason, "candidate_found")
+        self.assertEqual(result.candidates[0].number, "62")
+        self.assertEqual((result.image_calls, result.model_calls), (1, 1))
+
+    def test_only_unavailable_images_preserve_image_unavailable_outcome(self):
+        result = ControlledSearch(
+            FakeStreetView(images=[None]),
+            FakeOcr(),
+            ScriptedPerception(),
+            CandidateSelector(70),
+            limits=SearchLimits(max_images=1),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.stop_reason, "image_unavailable")
+        self.assertEqual(result.model_calls, 0)
+
+    def test_model_only_transcription_never_creates_a_candidate(self):
+        class EmptyOcr:
+            def extract_observations(self, image):
+                return []
+
+        result = ControlledSearch(
+            FakeStreetView(),
+            EmptyOcr(),
+            ScriptedPerception(((0.2, 0.2, 0.3, 0.3),), "62"),
+            CandidateSelector(70),
+            limits=SearchLimits(max_images=1),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(result.crop_disagreements, 1)
+
+    def test_crop_ocr_can_succeed_without_buying_a_zoom(self):
+        class CropOcr:
+            def extract_observations(self, image):
+                return []
+
+            def extract_crop_observations(self, image):
+                return [OCRReading("62", 0.99, (0.1, 0.1, 0.5, 0.5), ("62",))]
+
+        result = ControlledSearch(
+            FakeStreetView(),
+            CropOcr(),
+            ScriptedPerception(((0.2, 0.2, 0.3, 0.3),)),
+            CandidateSelector(99),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.stop_reason, "candidate_found")
+        self.assertEqual((result.image_calls, result.model_calls), (1, 1))
+
+    def test_model_budget_stops_before_crop_transcription_or_another_image(self):
+        perception = ScriptedPerception(((0.2, 0.2, 0.3, 0.3),), "62")
+        result = ControlledSearch(
+            FakeStreetView(),
+            FakeOcr([Candidate("62", 40)]),
+            perception,
+            CandidateSelector(99),
+            limits=SearchLimits(max_model_calls=1),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.stop_reason, "model_budget_exhausted")
+        self.assertEqual((result.image_calls, result.model_calls), (1, 1))
+        self.assertEqual(len(perception.calls), 1)
+
+    def test_cancellation_after_localization_prevents_crop_work(self):
+        event = threading.Event()
+
+        class CancellingPerception(ScriptedPerception):
+            def locate_regions(self, *args, **kwargs):
+                event.set()
+                return ((0.2, 0.2, 0.3, 0.3),)
+
+        ocr = FakeOcr([Candidate("62", 40)])
+        result = ControlledSearch(
+            FakeStreetView(),
+            ocr,
+            CancellingPerception(),
+            CandidateSelector(99),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90, cancel_event=event)
+        self.assertEqual(result.stop_reason, "cancelled")
+        self.assertEqual(len(ocr.images), 1)
+
+    def test_perception_failure_is_controlled_and_preserves_evidence(self):
+        class BrokenPerception(ScriptedPerception):
+            def locate_regions(self, *args, **kwargs):
+                raise RuntimeError("unavailable")
+
+        result = ControlledSearch(
+            FakeStreetView(),
+            FakeOcr([Candidate("62", 40)]),
+            BrokenPerception(),
+            CandidateSelector(99),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.stop_reason, "planner_error")
+        self.assertEqual(len(result.candidates), 1)
+        self.assertEqual(result.image_calls, 1)
+
+    def test_region_projection_accounts_for_pitch_and_wraparound(self):
+        view = GuidedSearch._region_view(
+            GuidedView(350, 45, 90),
+            Image.new("RGB", (100, 100)),
+            GuidedAction("inspect_region", box=(0.7, 0.2, 0.2, 0.2), fov=20),
+        )
+        self.assertTrue(0 <= view.heading < 90)
+        self.assertTrue(45 < view.pitch < 90)
+
+    def test_confident_ocr_does_not_need_model_permission(self):
+        perception = ScriptedPerception()
+        result = ControlledSearch(
+            FakeStreetView(), FakeOcr(), perception, CandidateSelector(70)
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.stop_reason, "candidate_found")
+        self.assertEqual((result.image_calls, result.model_calls), (1, 0))
+        self.assertEqual(perception.calls, [])
+        self.assertEqual(len(result.evidence), 1)
+
+    def test_empty_regions_continue_to_unique_fallbacks_within_budget(self):
+        street_view = FakeStreetView()
+        result = ControlledSearch(
+            street_view,
+            FakeOcr([Candidate("62", 40)]),
+            ScriptedPerception(),
+            CandidateSelector(99),
+            limits=SearchLimits(max_images=3),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.stop_reason, "image_budget_exhausted")
+        self.assertEqual(len(street_view.requests), 3)
+        self.assertEqual(len({request[1:] for request in street_view.requests}), 3)
+        self.assertEqual(len(result.candidates), 3)
+
+    def test_crop_agreement_does_not_raise_confidence_or_duplicate_votes(self):
+        result = ControlledSearch(
+            FakeStreetView(),
+            FakeOcr([Candidate("62", 65)]),
+            ScriptedPerception(((0.2, 0.2, 0.3, 0.3),), "62"),
+            CandidateSelector(99),
+            limits=SearchLimits(max_images=1),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.crop_agreements, 1)
+        self.assertEqual(result.candidates, (Candidate("62", 65, 0, 0, 90),))
+        self.assertEqual(len(result.evidence), 2)
+        self.assertIsNotNone(result.evidence[1].crop_box)
+
+    def test_close_camera_moves_and_recomputes_heading(self):
+        camera = CameraPosition(0, 0, None, False, "start")
+        neighbor = CameraPosition(0.0001, 0, None, False, "neighbor")
+        street_view = FakeStreetView()
+        street_view.neighbors = [PanoramaNeighbor(neighbor, 11, 0)]
+        result = ControlledSearch(
+            street_view,
+            FakeOcr([Candidate("62", 40)]),
+            ScriptedPerception(),
+            CandidateSelector(99),
+            limits=SearchLimits(max_images=3),
+        ).run(
+            camera,
+            initial_heading=90,
+            initial_alternative_heading=270,
+            target_latitude=0,
+            target_longitude=0,
+        )
+        self.assertEqual(result.panorama_moves, 1)
+        self.assertEqual([request[1] for request in street_view.requests[:2]], [90, 270])
+        self.assertEqual(street_view.requests[2][0].pano_id, "neighbor")
+        self.assertAlmostEqual(street_view.requests[2][1], 180)
+
+    def test_invalid_perception_cannot_trigger_another_image(self):
+        result = ControlledSearch(
+            FakeStreetView(),
+            FakeOcr([Candidate("62", 40)]),
+            ScriptedPerception(((0.9, 0, 0.5, 0.5),)),
+            CandidateSelector(99),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.stop_reason, "invalid_action")
+        self.assertEqual(result.image_calls, 1)
+        self.assertEqual(len(result.candidates), 1)
+
+
+class PerceptionTests(unittest.TestCase):
+    def test_maps_observed_896_pixel_boxes_back_to_640_source(self):
+        reader = self._reader({"boxes": [[138, 418, 310, 535]]})
+        regions = reader.locate_regions(Image.new("RGB", (640, 640)))
+        expected = (138 / 896, 418 / 896, 172 / 896, 117 / 896)
+        for actual_axis, expected_axis in zip(regions[0], expected):
+            self.assertAlmostEqual(actual_axis, expected_axis)
+
+    def test_localization_uses_square_canvas_without_distorting_source(self):
+        reader = self._reader({"boxes": []})
+        images = []
+
+        def perceive(image, *args):
+            images.append(image.copy())
+            return {"boxes": []}
+
+        reader._perceive = perceive
+        reader.locate_regions(Image.new("RGB", (100, 50), "white"))
+        self.assertEqual(images[0].size, (896, 896))
+        self.assertEqual(images[0].getpixel((0, 0)), (0, 0, 0))
+        self.assertEqual(images[0].getpixel((0, 224)), (255, 255, 255))
+        self.assertEqual(images[0].getpixel((895, 671)), (255, 255, 255))
+        self.assertEqual(images[0].getpixel((895, 672)), (0, 0, 0))
+
+    def test_perception_transport_is_label_blind_and_ignores_proxy_environment(self):
+        response = FakeHttpResponse(json.dumps({"boxes": [[179, 314, 538, 493]]}))
+        sessions = []
+
+        def factory(**options):
+            session = FakeHttpSession(response, **options)
+            sessions.append(session)
+            return session
+
+        reader = LocalHTTPPerception(
+            "http://127.0.0.1:8081/v1/chat/completions", "test", client_factory=factory
+        )
+        reader.locate_regions(Image.new("RGB", (100, 50)))
+        self.assertFalse(sessions[0].options["trust_env"])
+        self.assertFalse(sessions[0].options["follow_redirects"])
+        request = sessions[0].calls[0][2]["json"]
+        self.assertNotIn("ocr_observations", json.dumps(request))
+        self.assertNotIn("expected", json.dumps(request))
+        self.assertTrue(response.closed)
+
+    def _reader(self, response):
+        reader = LocalHTTPPerception("http://127.0.0.1:8081/v1/chat/completions", "test")
+        reader._perceive = lambda *args: response
+        return reader
+
+    def test_converts_pixel_boxes_to_normalized_regions(self):
+        reader = self._reader({"boxes": [[179.2, 313.6, 537.6, 492.8]]})
+        regions = reader.locate_regions(Image.new("RGB", (100, 50)))
+        for actual_axis, expected_axis in zip(regions[0], (0.2, 0.2, 0.4, 0.4)):
+            self.assertAlmostEqual(actual_axis, expected_axis)
+
+    def test_portrait_localization_removes_horizontal_padding(self):
+        reader = self._reader({"boxes": [[313.6, 179.2, 492.8, 537.6]]})
+        regions = reader.locate_regions(Image.new("RGB", (50, 100)))
+        for actual_axis, expected_axis in zip(regions[0], (0.2, 0.2, 0.4, 0.4)):
+            self.assertAlmostEqual(actual_axis, expected_axis)
+
+    def test_padding_only_boxes_are_ignored_and_partial_boxes_are_clipped(self):
+        reader = self._reader({"boxes": [[0, 0, 100, 100], [0, 200, 448, 448]]})
+        regions = reader.locate_regions(Image.new("RGB", (100, 50)))
+        self.assertEqual(regions, ((0, 0, 0.5, 0.5),))
+
+    def test_rejects_invalid_boxes_and_unexpected_actions(self):
+        for response in (
+            {"boxes": [[20, 10, 897, 30]]},
+            {"boxes": [[20, 10, 10, 30]]},
+            {"boxes": [[0, 0, float("nan"), 30]]},
+            {"type": "stop"},
+        ):
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                self._reader(response).locate_regions(Image.new("RGB", (100, 50)))
+
+    def test_crop_transcription_preserves_suffixes_and_abstention(self):
+        image = Image.new("RGB", (100, 50))
+        self.assertEqual(self._reader({"text": "20 A"}).read_crop(image), "20 A")
+        self.assertIsNone(self._reader({"text": None}).read_crop(image))
 
 
 class GuidedActionTests(unittest.TestCase):
@@ -238,6 +594,63 @@ class GuidedActionTests(unittest.TestCase):
 
 
 class GuidedSearchTests(unittest.TestCase):
+    def test_same_view_keeps_strongest_reading_without_duplicate_votes(self):
+        result = GuidedSearch(
+            FakeStreetView(),
+            FakeOcr([Candidate("62", 40), Candidate("62", 99)]),
+            ScriptedPlanner([{"type": "stop", "reason": "search_complete"}]),
+            CandidateSelector(99),
+        ).run(CameraPosition(0, 0, None, False), initial_heading=90)
+        self.assertEqual(result.candidates, (Candidate("62", 99, 0, 0, 90),))
+
+    def test_retains_ocr_evidence_when_planner_stops(self):
+        search = GuidedSearch(
+            FakeStreetView(),
+            FakeOcr([Candidate("62", 99)]),
+            ScriptedPlanner([{"type": "stop", "reason": "search_complete"}]),
+            CandidateSelector(70),
+        )
+
+        result = search.run(CameraPosition(0, 0, None, True), initial_heading=90)
+
+        self.assertEqual(result.candidates, (Candidate("62", 99, 0, 0, 90),))
+
+    def test_retained_evidence_still_requires_confidence_threshold(self):
+        selector = CandidateSelector(99)
+        search = GuidedSearch(
+            FakeStreetView(),
+            FakeOcr([Candidate("62", 65)]),
+            ScriptedPlanner([{"type": "stop", "reason": "search_complete"}]),
+            selector,
+        )
+
+        result = search.run(CameraPosition(0, 0, None, True), initial_heading=90)
+
+        decision = selector.select(list(result.candidates))
+        self.assertIsNotNone(decision)
+        self.assertFalse(decision.accepted)
+
+    def test_retains_each_view_without_double_counting_candidate_actions(self):
+        search = GuidedSearch(
+            FakeStreetView(),
+            FakeOcr([Candidate("62", 65)]),
+            ScriptedPlanner(
+                [
+                    {"type": "adjust_view", "heading": 120, "pitch": 0, "fov": 40},
+                    {"type": "candidate", "observation_ids": ["image-2-ocr-1"]},
+                    {"type": "stop", "reason": "search_complete"},
+                ]
+            ),
+            CandidateSelector(99),
+        )
+
+        result = search.run(CameraPosition(0, 0, None, True), initial_heading=90)
+
+        self.assertEqual(
+            result.candidates,
+            (Candidate("62", 65, 0, 0, 90), Candidate("62", 65, 30, 0, 40)),
+        )
+
     def _make_search(self, planner, *, limits=None, cancel_event=None):
         street_view = FakeStreetView()
         ocr = FakeOcr()
@@ -266,7 +679,10 @@ class GuidedSearchTests(unittest.TestCase):
         result, street_view, ocr = self._make_search(planner)
 
         self.assertEqual(result.stop_reason, "candidate_found")
-        self.assertEqual(result.candidates, (Candidate("17", 95, 30, -5, 40),))
+        self.assertEqual(
+            result.candidates,
+            (Candidate("17", 95, 0, 0, 90), Candidate("17", 95, 30, -5, 40)),
+        )
         self.assertEqual((result.image_calls, result.model_calls), (2, 2))
         self.assertEqual(
             [request[1:] for request in street_view.requests], [(90, 0, 90), (120, -5, 40)]

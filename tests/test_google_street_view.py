@@ -1,6 +1,7 @@
 import logging
 import os
 import tempfile
+import threading
 import unittest
 from io import BytesIO
 from pathlib import Path
@@ -92,6 +93,34 @@ def _formatted(records):
 
 
 class StreetViewClientTests(unittest.TestCase):
+    def test_first_two_neighbor_probes_cover_opposite_directions(self):
+        session = FakeSession([metadata_response(pano_id="same")])
+        fetcher = StreetViewFetcher(API_KEY, session=session)
+        camera = CameraPosition(0, 0, None, False, "same")
+        fetcher.find_neighbor_cameras(camera, heading=0, max_probes=2)
+        latitudes = [float(call[1]["location"].split(",")[0]) for call in session.calls]
+        self.assertGreater(latitudes[0], 0)
+        self.assertLess(latitudes[1], 0)
+
+    def test_cancellation_between_metadata_probes_prevents_more_requests(self):
+        event = threading.Event()
+
+        class CancellingSession(FakeSession):
+            def get(self, *args, **kwargs):
+                response = super().get(*args, **kwargs)
+                event.set()
+                return response
+
+        session = CancellingSession([metadata_response(pano_id="same")])
+        fetcher = StreetViewFetcher(API_KEY, session=session)
+        fetcher.find_neighbor_cameras(
+            CameraPosition(0, 0, None, False, "same"),
+            heading=0,
+            max_probes=4,
+            cancel_event=event,
+        )
+        self.assertEqual(len(session.calls), 1)
+
     def test_metadata_retains_panorama_id(self):
         fetcher = StreetViewFetcher(
             API_KEY,

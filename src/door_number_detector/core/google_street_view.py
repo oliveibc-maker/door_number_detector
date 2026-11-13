@@ -221,6 +221,7 @@ class StreetViewFetcher:
         heading: float,
         max_probes: int = 8,
         max_distance_m: float = 35,
+        cancel_event=None,
     ) -> list[PanoramaNeighbor]:
         """Probe a bounded ring for distinct nearby panoramas; the API exposes no adjacency list."""
         if isinstance(max_probes, bool) or not isinstance(max_probes, int) or max_probes < 0:
@@ -232,8 +233,11 @@ class StreetViewFetcher:
 
         neighbors: list[PanoramaNeighbor] = []
         seen_ids = {camera.pano_id}
-        for index in range(min(max_probes, 8)):
-            probe_bearing = (heading + index * 45) % 360
+        probe_offsets = (0, 180, 90, 270, 45, 225, 135, 315)
+        for offset in probe_offsets[: min(max_probes, 8)]:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            probe_bearing = (heading + offset) % 360
             latitude, longitude = self._offset_coordinate(
                 camera.latitude, camera.longitude, probe_bearing, 20
             )

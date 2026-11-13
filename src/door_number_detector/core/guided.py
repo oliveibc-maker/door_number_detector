@@ -370,6 +370,9 @@ class LocalHTTPPlanner:
                 },
             ],
         }
+        return await self._send_cancellable(request, cancel_event)
+
+    async def _send_cancellable(self, request: dict[str, Any], cancel_event=None):
         request_task = asyncio.create_task(self._send_request(request))
         if cancel_event is None:
             return await request_task
@@ -582,6 +585,8 @@ class GuidedSearch:
         initial_heading: float,
         initial_pitch: float = 0,
         initial_alternative_heading: float | None = None,
+        target_latitude: float | None = None,
+        target_longitude: float | None = None,
         cancel_event=None,
     ) -> GuidedSearchResult:
         heading = _number(initial_heading, "initial_heading") % 360
@@ -604,7 +609,7 @@ class GuidedSearch:
         discovered_from: set[str] = set()
         panorama_catalog = {}
         all_candidates: list[Candidate] = []
-        candidate_keys: set[tuple[str, float, float, int]] = set()
+        candidate_indices: dict[tuple[object, ...], int] = {}
         history: list[dict[str, object]] = []
         image_calls = 0
         model_calls = 0
@@ -613,6 +618,24 @@ class GuidedSearch:
         last_action_kind = "initial"
         current_image: Image.Image | None = None
         current_observations: tuple[OCRObservation, ...] = ()
+
+        def retain(candidates) -> None:
+            heading_offset = self._heading_offset(current_view.heading, heading)
+            for candidate in candidates:
+                key = (*self._view_key(current_camera, current_view), candidate.number)
+                retained = Candidate(
+                    candidate.number,
+                    candidate.confidence,
+                    heading_offset,
+                    round(current_view.pitch),
+                    current_view.fov,
+                )
+                index = candidate_indices.get(key)
+                if index is None:
+                    candidate_indices[key] = len(all_candidates)
+                    all_candidates.append(retained)
+                elif retained.confidence > all_candidates[index].confidence:
+                    all_candidates[index] = retained
 
         def finish(reason: str) -> GuidedSearchResult:
             return GuidedSearchResult(
@@ -672,6 +695,11 @@ class GuidedSearch:
                         )
                 except Exception:
                     return finish("ocr_error")
+                retain(
+                    observation.candidate
+                    for observation in current_observations
+                    if observation.candidate is not None
+                )
 
             if (
                 current_camera.pano_id is not None
@@ -811,7 +839,6 @@ class GuidedSearch:
                 alternative_view = None
                 next_view = GuidedView(action.heading, action.pitch, action.fov)
             elif action.kind == "candidate":
-                heading_offset = self._heading_offset(current_view.heading, heading)
                 selected_candidates = self._selected_candidates(
                     current_observations, action.observation_ids
                 )
@@ -822,19 +849,7 @@ class GuidedSearch:
                         len(action.observation_ids),
                         candidate_observation_count,
                     )
-                for candidate in selected_candidates:
-                    key = (candidate.number, heading_offset, current_view.pitch, current_view.fov)
-                    if key not in candidate_keys:
-                        candidate_keys.add(key)
-                        all_candidates.append(
-                            Candidate(
-                                candidate.number,
-                                candidate.confidence,
-                                heading_offset,
-                                round(current_view.pitch),
-                                current_view.fov,
-                            )
-                        )
+                retain(selected_candidates)
                 decision = self.candidate_selector.select(all_candidates)
                 if (
                     decision is not None
@@ -907,13 +922,15 @@ class GuidedSearch:
         center_y = y + box_height / 2
         horizontal_half_fov = math.radians(view.fov / 2)
         vertical_half_fov = math.atan(math.tan(horizontal_half_fov) * height / width)
-        horizontal_offset = math.degrees(
-            math.atan((2 * center_x - 1) * math.tan(horizontal_half_fov))
-        )
-        vertical_offset = math.degrees(math.atan((1 - 2 * center_y) * math.tan(vertical_half_fov)))
+        horizontal = (2 * center_x - 1) * math.tan(horizontal_half_fov)
+        vertical = (1 - 2 * center_y) * math.tan(vertical_half_fov)
+        pitch_radians = math.radians(view.pitch)
+        forward = math.cos(pitch_radians) - vertical * math.sin(pitch_radians)
+        elevation = math.sin(pitch_radians) + vertical * math.cos(pitch_radians)
+        horizontal_offset = math.degrees(math.atan2(horizontal, forward))
         return GuidedView(
             (view.heading + horizontal_offset) % 360,
-            max(-90, min(90, view.pitch + vertical_offset)),
+            math.degrees(math.atan2(elevation, math.hypot(horizontal, forward))),
             action.fov,
         )
 

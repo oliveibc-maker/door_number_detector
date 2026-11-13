@@ -57,7 +57,12 @@ class DoorNumberOCR:
             interpolation=cv2.INTER_CUBIC,
         )
 
-    def extract_observations(self, image: Image.Image) -> list[OCRReading]:
+    def extract_crop_observations(self, image: Image.Image) -> list[OCRReading]:
+        return self.extract_observations(image, mask_watermark=False)
+
+    def extract_observations(
+        self, image: Image.Image, *, mask_watermark: bool = True
+    ) -> list[OCRReading]:
         """Return OCR lines with boxes normalized to the supplied image dimensions."""
         image_width, image_height = image.size
         if image_width <= 0 or image_height <= 0:
@@ -66,7 +71,7 @@ class DoorNumberOCR:
         height = cv_image.shape[0]
         watermark_height = int(height * WATERMARK_STRIP_FRACTION)
         watermark_width = int(cv_image.shape[1] * WATERMARK_CORNER_WIDTH_FRACTION)
-        if watermark_height and watermark_width:
+        if mask_watermark and watermark_height and watermark_width:
             cv_image[height - watermark_height :, :watermark_width] = 0
             cv_image[height - watermark_height :, -watermark_width:] = 0
         scan_image = self._upscale(cv_image, scale=2)
