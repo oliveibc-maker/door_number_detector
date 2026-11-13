@@ -398,8 +398,9 @@ settings are frozen; U5 must not run.
 
 The user will not review images by hand. Use aggregate automated diagnostics
 instead of the image checks in U4. Tasks 7 and 8 are in commit `45c1653` and
-bundle v2; Task 9's camera-count aggregation and diagnostic correction pass all
-263 local tests and are being packaged next.
+bundle v2. Task 9 is in `2c1cab4`; commit `079a57b` fixes the first 402 result's
+empty wrong-camera histogram. Bundle v4 contains that fix. The v3 histogram is
+not valid evidence for deciding a camera gate.
 
 Work through the steps below in order. Each code task is one commit, with the
 full checks and a new source-only bundle.
@@ -452,7 +453,7 @@ at 99. Add tests in the selector, config and replay suites.
 
 Commit: `feat(guided): allow disabling single-view acceptance`.
 
-### Task 9 — Aggregate camera support in replay diagnostics (DONE locally)
+### Task 9 — Aggregate camera support in replay diagnostics (DONE: `2c1cab4`, fix `079a57b`)
 
 The summary-only `distinct_camera_counts` is split by correct and wrong accepted
 cases. It reports only counts, not case IDs or OCR/label data. Tests cover both
@@ -463,7 +464,7 @@ Commit after final checks: `feat(eval): summarize camera support in replay diagn
 
 ### Step N2 — Diagnose on 402 (USER, no spend)
 
-Deploy the next bundle and run this one free replay. Share its summary JSON only.
+Deploy bundle v4 and run this one free replay. Share its summary JSON only.
 Use the correct/wrong distinct-camera counts to decide whether a multi-camera
 gate would remove c0006 without also removing correct answers.
 

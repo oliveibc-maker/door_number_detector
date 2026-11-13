@@ -70,7 +70,8 @@ Local bundles remain under ignored `data/compare/`; they are not committed.
 | v4 | Fixed Excel/batch label coercion. Offline comparison confirmed that v3 prediction as a true match. v4 was extracted on 402; its 19 batch and 8 source tests passed there. The three remaining known-success rows subsequently all missed. |
 | OCR discovery, `door-number-detector-ocr-discovery-20261113.tar.gz` | Source of `feat/ocr-discovery-search` at `1f46f78` (OCR tiles and zooms, agreement acceptance, capture and replay tools; no VLM needed). Built with `git archive` from tracked files only, so it has no `.env`, `data/`, models or bytecode. SHA-256 `f8645371350f6af8e1ff12bb8e89953f33a015b8408f07ff5d96c283d166e203`. Extracted on 402; the 113 tests in the regions, controlled OCR, capture, replay, guided and candidate-selection files passed there. |
 | OCR discovery v2, `door-number-detector-ocr-discovery-20261113-v2.tar.gz` | Source at `45c1653`: adds replay `--diagnostics` (count-only) and `--single-view-confidence off` / `GUIDED_SINGLE_VIEW_CONFIDENCE=off`. SHA-256 `98bff2dce997643db66a226a773fcdb6393aa8743d3e9cdf1d6e32fe1afc581d`. Extracted on 402; replay (22) and candidate-selection (23) tests passed. Four N2 diagnostic summaries were returned. |
-| OCR discovery v3, `door-number-detector-ocr-discovery-20261113-v3.tar.gz` | Source at `2c1cab4`: adds accepted distinct-camera count histograms and fixes the documented `off_axis` threshold. SHA-256 `bbca04e5aa6b4deb72fe9966eae31804f6728b4daa475b07c42672d3e603a359`. Not yet extracted or tested on 402. |
+| OCR discovery v3, `door-number-detector-ocr-discovery-20261113-v3.tar.gz` | Source at `2c1cab4`: adds accepted distinct-camera count histograms and fixes the documented `off_axis` threshold. The first 402 replay exposed a bug: per-case camera count was correct, but the wrong-outcome histogram was empty. |
+| OCR discovery v4, `door-number-detector-ocr-discovery-20261113-v4.tar.gz` | Source at `079a57b`: groups camera counts by the scorer's correct/wrong flags. All local checks pass (263 tests). SHA-256 `48e018fbdb3402fe2d56c87e3db1d01f4517c0530ccd271efaefd791328fd762`. Not yet extracted or tested on 402. |
 
 The actual smoke-test service used `http://127.0.0.1:8080` with the web server kept
 out of that port. The corporate HTTPS proxy is for Google requests only; local
@@ -300,8 +301,12 @@ wrong answer for the gate. There is no evidence for an off-axis explanation.
 Next, get aggregate accepted camera-count histograms for correct and wrong cases.
 Only add a multi-camera acceptance rule if correct cases have more camera support
 than c0006; otherwise it would suppress valid answers without addressing the
-observed error. Ten-of-17 capture misses are an OCR/capture-coverage ceiling; the
-two label reads missed by search point to a smaller search-order/budget gap.
+observed error. The first v3 histogram implementation incorrectly emitted an
+empty wrong-camera bucket even though c0006's per-case record showed one camera.
+That replay cannot decide the camera-gate question. v4 fixes the grouping; rerun
+the aggregate-only replay before drawing that conclusion. Ten-of-17 capture misses
+are an OCR/capture-coverage ceiling; the two label reads missed by search point
+to a smaller search-order/budget gap.
 
 Decision: don't freeze settings, don't change defaults, and don't run the U5
 holdout. Next steps are in the "Status after N2 diagnostics" section of
