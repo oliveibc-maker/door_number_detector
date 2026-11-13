@@ -57,6 +57,11 @@ Run the defaults. `label_read` should be close to the replay diagnostic
 cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\dev-capture\manifest.json --allow-image-files --summary-only
 ```
 
+Measured on 402 (2026-11-13): 17/17 scored, 510 images; `label_read` 7,
+`label_at_threshold` 4, `label_at_threshold_2plus` 3, cases with threshold-level
+distractors 4 (2 repeated in 2+ images). Median/P90 time per case: 9.50/25.74 s.
+This agrees with replay's 7/17 `label_in_capture`. Keep this as O1 baseline.
+
 ## Step O2 — One knob at a time (USER, no spend)
 
 Compare each run with O1. Share summaries only.

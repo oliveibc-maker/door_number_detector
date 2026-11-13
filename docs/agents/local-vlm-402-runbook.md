@@ -74,6 +74,16 @@ Local bundles remain under ignored `data/compare/`; they are not committed.
 | OCR discovery v4, `door-number-detector-ocr-discovery-20261113-v4.tar.gz` | Source at `079a57b`: groups camera counts by the scorer's correct/wrong flags. All local checks pass (263 tests). SHA-256 `48e018fbdb3402fe2d56c87e3db1d01f4517c0530ccd271efaefd791328fd762`. Extracted on 402; 23 replay tests passed; corrected histogram returned. |
 | OCR discovery v5, `door-number-detector-ocr-discovery-20261113-v5.tar.gz` | Source at `f703ed1`: adds `OCRSettings`, crop padding parameter and the offline `core.ocr_eval` tool (see `docs/agents/ocr-coverage-plan.md`). Defaults unchanged. All local checks pass (273 tests). SHA-256 `bfec999a0e730f59761501ffff3ccc4d7e8b2646646d21305fcbafbe2f5a358b`. Not yet extracted on 402. |
 
+## Offline OCR coverage baseline (2026-11-13)
+
+The v5 OCR tests passed on 402 (17 tests). O1 ran on all 510 captured images;
+all 17 cases had parseable visible labels. Default OCR read the label in 7/17
+cases at any confidence, 4/17 at the 99% threshold, and in 2+ images for 3/17.
+Threshold-level distractors occurred in 4 cases, repeated in 2+ images for 2.
+Median/P90 OCR time per case: 9.50/25.74 seconds. This matches the earlier
+replay `label_in_capture` count of 7/17. See O2 in `ocr-coverage-plan.md` for
+the no-spend parameter comparisons; no defaults have changed.
+
 The actual smoke-test service used `http://127.0.0.1:8080` with the web server kept
 out of that port. The corporate HTTPS proxy is for Google requests only; local
 model transport deliberately ignores proxy environment variables. A refusal on
