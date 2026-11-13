@@ -19,11 +19,11 @@ flowchart TD
     GI --> GU{"Imagem utilizável?"}
     GU -->|Não| GW
     GU -->|Sim| GO["Executar PaddleOCR; reter observações e origem dos candidatos"]
-    GO --> GF{"Candidato OCR limpo e aceite?"}
+    GO --> GF{"Aceite pelo limiar e concordância entre vistas?"}
     GF -->|Sim| R
     GF -->|Não| GP["Perceção local limitada: apenas caixas de placas; descobrir panoramas próximos"]
-    GP --> GC["OCR em até três recortes locais com margem; preservar cantos das placas"]
-    GC --> GCF{"Candidato OCR aceite?"}
+    GP["Caixas PaddleOCR propõem ampliações; localização VLM só no modo vlm"] --> GC["OCR em até três recortes com margem; preservar cantos das placas"]
+    GC --> GCF{"Seletor de concordância aceita?"}
     GCF -->|Sim| R
     GCF -->|Não| GT["Transcrição opcional do recorte: concordância apenas para diagnóstico"]
     GT --> GV["Enfileirar ampliações e panoramas novos; recalcular direção e aplicar limites"]

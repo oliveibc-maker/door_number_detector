@@ -8,9 +8,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from door_number_detector.core.candidate_selection import Candidate, CandidateSelector
+from door_number_detector.core.candidate_selection import (
+    AgreementSelector,
+    Candidate,
+    CandidateSelector,
+)
 from door_number_detector.core.config import Config
-from door_number_detector.core.controlled import ControlledSearch
+from door_number_detector.core.controlled import ControlledSearch, SearchPlan
 from door_number_detector.core.database import DatabaseManager
 from door_number_detector.core.google_street_view import NoImageryAvailable, StreetViewFetcher
 from door_number_detector.core.guided import GuidedSearch, LocalHTTPPlanner, SearchLimits
@@ -43,6 +47,15 @@ class DoorNumberDetector:
         self.detection_strategy = getattr(self.config, "detection_strategy", "sweep")
         if self.detection_strategy not in {"sweep", "guided"}:
             raise ValueError("DETECTION_STRATEGY must be 'sweep' or 'guided'.")
+        self.guided_perception_mode = getattr(self.config, "guided_perception", "ocr")
+        if self.guided_perception_mode not in {"ocr", "vlm"}:
+            raise ValueError("GUIDED_PERCEPTION must be 'ocr' or 'vlm'.")
+        self._guided_ocr_mode = (
+            self.detection_strategy == "guided"
+            and self.guided_perception_mode == "ocr"
+            and guided_planner is None
+            and guided_perception is None
+        )
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.debug_root = (
             Path(debug_root) if debug_root is not None else self.config.data_dir / "ocr_debug"
@@ -68,6 +81,7 @@ class DoorNumberDetector:
             guided_planner is None
             and guided_perception is None
             and self.detection_strategy == "guided"
+            and self.guided_perception_mode == "vlm"
         ):
             chat_url = getattr(self.config, "local_vlm_chat_url", "")
             model = getattr(self.config, "local_vlm_model", "")
@@ -83,33 +97,55 @@ class DoorNumberDetector:
             guided_perception = self._local_vlm_planner
 
         self.ocr = DoorNumberOCR(reader=ocr_engine, logger=logger)
-        self.candidate_selector = CandidateSelector(self.config.confidence_threshold, logger)
+        self.sweep_candidate_selector = CandidateSelector(self.config.confidence_threshold, logger)
+        self.candidate_selector = (
+            AgreementSelector(
+                self.config.confidence_threshold,
+                min_views=getattr(self.config, "guided_min_agreeing_views", 2),
+                single_view_confidence=getattr(self.config, "guided_single_view_confidence", 99),
+                logger=logger,
+            )
+            if self._guided_ocr_mode
+            else self.sweep_candidate_selector
+        )
         self.sweep = StreetViewSweep(
             self.street_view,
             self.ocr,
-            self.candidate_selector,
+            self.sweep_candidate_selector,
             debug=self.config.debug,
             logger=logger,
         )
-        search_type = ControlledSearch if guided_perception is not None else GuidedSearch
-        self.guided_search = (
-            search_type(
-                self.street_view,
-                self.ocr,
-                guided_perception if guided_perception is not None else guided_planner,
-                self.candidate_selector,
-                limits=SearchLimits(
-                    max_images=getattr(self.config, "guided_max_images", 12),
-                    max_model_calls=getattr(self.config, "guided_max_model_calls", 16),
-                    max_panorama_moves=getattr(self.config, "guided_max_panorama_moves", 2),
-                    max_metadata_discoveries=getattr(
-                        self.config, "guided_max_metadata_discoveries", 8
-                    ),
-                ),
-            )
-            if guided_planner is not None or guided_perception is not None
-            else None
+        use_controlled_search = guided_perception is not None or self._guided_ocr_mode
+        search_limits = SearchLimits(
+            max_images=getattr(self.config, "guided_max_images", 12),
+            max_model_calls=getattr(self.config, "guided_max_model_calls", 16),
+            max_panorama_moves=getattr(self.config, "guided_max_panorama_moves", 2),
+            max_metadata_discoveries=getattr(self.config, "guided_max_metadata_discoveries", 8),
         )
+        if guided_planner is not None or guided_perception is not None or self._guided_ocr_mode:
+            if use_controlled_search:
+                self.guided_search = ControlledSearch(
+                    self.street_view,
+                    self.ocr,
+                    guided_perception,
+                    self.candidate_selector,
+                    limits=search_limits,
+                    plan=SearchPlan(
+                        near_camera_m=getattr(self.config, "guided_near_camera_meters", 5.0)
+                    )
+                    if self._guided_ocr_mode
+                    else None,
+                )
+            else:
+                self.guided_search = GuidedSearch(
+                    self.street_view,
+                    self.ocr,
+                    guided_planner,
+                    self.candidate_selector,
+                    limits=search_limits,
+                )
+        else:
+            self.guided_search = None
         logger.info("Door Number Detector initialized (OCR engine: PaddleOCR)")
 
     def _save_debug_image(self, image, name, directory: Path | None = None):
@@ -223,7 +259,9 @@ class DoorNumberDetector:
                     initial_alternative_heading = None
                     target = type(camera)(latitude, longitude, None, True)
                     camera_distance = StreetViewFetcher.distance_m(camera, target)
-                    if camera_distance <= getattr(self.config, "guided_near_camera_meters", 2.0):
+                    if not self._guided_ocr_mode and camera_distance <= getattr(
+                        self.config, "guided_near_camera_meters", 5.0
+                    ):
                         road_axis = camera.road_heading
                         if road_axis is not None and heading is None:
                             _base_heading = road_axis

@@ -879,12 +879,37 @@ class GuidedConfigTests(unittest.TestCase):
             self.assertEqual(config.guided_max_panorama_moves, 1)
             self.assertEqual(config.guided_max_metadata_discoveries, 6)
             self.assertEqual(config.guided_near_camera_meters, 3.5)
+            self.assertEqual(config.guided_perception, "ocr")
+            self.assertEqual(config.guided_min_agreeing_views, 2)
+            self.assertEqual(config.guided_single_view_confidence, 99)
             self.assertEqual(
                 config.local_vlm_chat_url,
                 "http://127.0.0.1:11434/v1/chat/completions",
             )
             self.assertEqual(config.local_vlm_model, "vision-model")
             self.assertEqual(config.local_vlm_timeout_seconds, 90)
+
+    def test_guided_perception_and_acceptance_settings_are_configurable(self):
+        with self._config(
+            GUIDED_PERCEPTION="vlm",
+            GUIDED_MIN_AGREEING_VIEWS="3",
+            GUIDED_SINGLE_VIEW_CONFIDENCE="98",
+        ) as config:
+            self.assertEqual(config.guided_perception, "vlm")
+            self.assertEqual(config.guided_min_agreeing_views, 3)
+            self.assertEqual(config.guided_single_view_confidence, 98)
+
+    def test_guided_perception_and_single_view_threshold_are_validated(self):
+        with self._config(GUIDED_PERCEPTION="remote") as config:
+            with self.assertRaises(ValueError):
+                _ = config.guided_perception
+        for value in ("0", "101", "invalid"):
+            with (
+                self.subTest(value=value),
+                self._config(GUIDED_SINGLE_VIEW_CONFIDENCE=value) as config,
+            ):
+                with self.assertRaises(ValueError):
+                    _ = config.guided_single_view_confidence
 
     def test_rejects_unknown_strategy_and_invalid_budgets(self):
         with self._config(DETECTION_STRATEGY="automatic") as config:

@@ -19,11 +19,11 @@ flowchart TD
     GI --> GU{"Usable image?"}
     GU -->|No| GW
     GU -->|Yes| GO["Run PaddleOCR; retain all observations and candidate provenance"]
-    GO --> GF{"Accepted clean OCR candidate?"}
+    GO --> GF{"Accepted by threshold and independent-view agreement?"}
     GF -->|Yes| R
     GF -->|No| GP["Bounded local perception: plaque boxes only; discover bounded neighbors"]
-    GP --> GC["OCR up to three local padded crops; preserve plaque corners"]
-    GC --> GCF{"Accepted OCR candidate?"}
+    GP["PaddleOCR boxes nominate zooms; VLM localization only in vlm mode"] --> GC["OCR up to three padded crops; preserve plaque corners"]
+    GC --> GCF{"Agreement selector accepts?"}
     GCF -->|Yes| R
     GCF -->|No| GT["Optional crop transcription: diagnostic agreement only"]
     GT --> GV["Queue targeted zooms and unseen neighbors; re-aim after moves; enforce all ceilings"]

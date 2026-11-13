@@ -113,6 +113,7 @@ class DetectorDependencyTests(unittest.TestCase):
         ocr,
         *,
         detection_strategy="sweep",
+        perception_mode="ocr",
         guided_planner=None,
         guided_perception=None,
     ):
@@ -122,6 +123,10 @@ class DetectorDependencyTests(unittest.TestCase):
                 debug=False,
                 confidence_threshold=70,
                 detection_strategy=detection_strategy,
+                guided_perception=perception_mode,
+                guided_min_agreeing_views=2,
+                guided_single_view_confidence=99,
+                guided_near_camera_meters=5.0,
             ),
             database_manager=database,
             street_view_fetcher=street_view,
@@ -315,13 +320,44 @@ class DetectorDependencyTests(unittest.TestCase):
         self.assertEqual((result.image_calls, result.metadata_calls), (1, 1))
         self.assertEqual(len(database.saved), 1)
 
-    def test_guided_strategy_without_a_planner_fails_as_an_existing_outcome(self):
+    def test_guided_ocr_default_needs_no_local_model(self):
+        from door_number_detector.core.candidate_selection import (
+            AgreementSelector,
+            CandidateSelector,
+        )
+        from door_number_detector.core.controlled import ControlledSearch
+
+        detector = self._make_detector(
+            FakeDatabase(), FakeStreetView(), FakeOCR(), detection_strategy="guided"
+        )
+        try:
+            self.assertIsInstance(detector.guided_search, ControlledSearch)
+            self.assertIsNone(detector.guided_search.perception)
+            self.assertIsNone(detector._local_vlm_planner)
+            self.assertIsInstance(detector.candidate_selector, AgreementSelector)
+            self.assertIsInstance(detector.sweep.candidate_selector, CandidateSelector)
+            self.assertIsNot(detector.candidate_selector, detector.sweep.candidate_selector)
+        finally:
+            detector.close()
+
+    def test_guided_vlm_requires_both_local_model_settings(self):
         with self.assertRaisesRegex(ValueError, "requires a configured local planner"):
             self._make_detector(
                 FakeDatabase(),
                 FakeStreetView(),
                 FakeOCR(),
                 detection_strategy="guided",
+                perception_mode="vlm",
+            )
+
+    def test_invalid_guided_perception_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "GUIDED_PERCEPTION"):
+            self._make_detector(
+                FakeDatabase(),
+                FakeStreetView(),
+                FakeOCR(),
+                detection_strategy="guided",
+                perception_mode="model",
             )
 
     def test_guided_near_camera_uses_road_relative_pair_when_first_view_is_unproductive(self):

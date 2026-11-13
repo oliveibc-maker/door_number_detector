@@ -186,8 +186,26 @@ class Config:
         return _positive_int("GUIDED_MAX_METADATA_DISCOVERIES", 8)
 
     @property
+    def guided_perception(self):
+        value = os.getenv("GUIDED_PERCEPTION", "ocr").strip().lower()
+        if value not in {"ocr", "vlm"}:
+            raise ValueError("GUIDED_PERCEPTION must be 'ocr' or 'vlm'.")
+        return value
+
+    @property
+    def guided_min_agreeing_views(self):
+        return _positive_int("GUIDED_MIN_AGREEING_VIEWS", 2)
+
+    @property
+    def guided_single_view_confidence(self):
+        value = _positive_int("GUIDED_SINGLE_VIEW_CONFIDENCE", 99)
+        if value > 100:
+            raise ValueError("GUIDED_SINGLE_VIEW_CONFIDENCE must be between 1 and 100.")
+        return value
+
+    @property
     def guided_near_camera_meters(self):
-        return _positive_float("GUIDED_NEAR_CAMERA_METERS", 2.0)
+        return _positive_float("GUIDED_NEAR_CAMERA_METERS", 5.0)
 
     @property
     def local_vlm_chat_url(self):
