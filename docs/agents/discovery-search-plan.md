@@ -378,17 +378,28 @@ On the holdout, guided OCR passes if all of these hold:
 3. Median images per address ≤ 15.
 4. 95th-percentile detector time per address ≤ 120 s on 402.
 
-## Status after U4 round 1 (2026-11-13)
+## Status after N2 diagnostics (2026-11-13)
 
 U1 passed on 402. U3 captured only the 17 manually confirmed rows (EUR 3.28),
-because there is no approved extract for more dev rows or for the holdout. U4 round 1
-found no setting under the 5% wrong-share gate. The best was 4 correct and 1 wrong
-out of 5 accepted. The full table and findings are in the runbook section "OCR
-discovery search: dev capture and replay tuning". Settings are not frozen, and U5
-must not run.
+because there is no approved extract for more dev rows or for the holdout. U4 found
+no setting under the 5% wrong-share gate. The best was 4 correct and 1 wrong out
+of 5 accepted. N1 reproduced recorded OCR exactly (4/1), with median 2.5 s per
+address. See the runbook section "OCR discovery search: dev capture and replay
+tuning" for the full tuning table.
 
-The user will not review images by hand. Use automated diagnostics instead of
-the image checks in U4.
+N2 diagnostics: the label appears in captured frame/crop OCR in 7/17 cases and in
+the bounded search in 5/17. Two cases have the label in the full capture but not
+in the search; ten have no parseable label in any captured OCR/crop. The default
+wrong c0017 is a single-view reading at 25° and disappears with wide offsets or
+single-view acceptance off. Wrong c0006 remains at the target heading: with
+single-view off it is supported by two views from one camera about 9 m away. It
+may be a registry error, but count it as wrong until independently verified. No
+settings are frozen; U5 must not run.
+
+The user will not review images by hand. Use aggregate automated diagnostics
+instead of the image checks in U4. Tasks 7 and 8 are in commit `45c1653` and
+bundle v2; Task 9's camera-count aggregation and diagnostic correction pass all
+263 local tests and are being packaged next.
 
 Work through the steps below in order. Each code task is one commit, with the
 full checks and a new source-only bundle.
@@ -409,7 +420,7 @@ gives the OCR cost per address.
 Done 2026-11-13: the result matched exactly (4 correct, 1 wrong, 155 images), with
 a median of 2.5 s per address.
 
-### Task 7 — Per-case replay diagnostics
+### Task 7 — Per-case replay diagnostics (DONE: `45c1653`)
 
 Add `--diagnostics` to `core/replay.py`. It must never print numbers, OCR text,
 labels or coordinates; it prints only sanitized case IDs, booleans, counts and
@@ -431,7 +442,7 @@ the label. Search and acceptance must not change. Test with synthetic manifests.
 
 Commit: `feat(eval): add count-only replay diagnostics`.
 
-### Task 8 — Allow turning off single-view acceptance
+### Task 8 — Allow turning off single-view acceptance (DONE: `45c1653`)
 
 Confidence is rounded to a whole percent, so `single_view_confidence=100` still
 accepts single readings at 99.5% or above. Let `AgreementSelector` take
@@ -441,19 +452,36 @@ at 99. Add tests in the selector, config and replay suites.
 
 Commit: `feat(guided): allow disabling single-view acceptance`.
 
+### Task 9 — Aggregate camera support in replay diagnostics (DONE locally)
+
+The summary-only `distinct_camera_counts` is split by correct and wrong accepted
+cases. It reports only counts, not case IDs or OCR/label data. Tests cover both
+groups. The `off_axis` classifier now follows the exact `>30°` rule regardless of
+camera-to-target distance.
+
+Commit after final checks: `feat(eval): summarize camera support in replay diagnostics`.
+
 ### Step N2 — Diagnose on 402 (USER, no spend)
 
-Deploy a new bundle. Run `--diagnostics --summary-only` for the defaults and the
-best setting, and both again with `--single-view-confidence off`. Then pick the
-branch below from the summaries:
+Deploy the next bundle and run this one free replay. Share its summary JSON only.
+Use the correct/wrong distinct-camera counts to decide whether a multi-camera
+gate would remove c0006 without also removing correct answers.
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.replay C:\dnd\data\eval\dev-capture\manifest.json --perception ocr --allow-image-files --summary-only --diagnostics --tile-offsets 0,-25,25,-50,50,-75,75 --single-view-confidence off
+```
+
+Then pick the branch below from the summary:
 
 | Finding | Next change (tune by replay, one knob at a time) |
 |---|---|
 | Label in capture for few abstaining cases | OCR is the limit. Stop search tuning and start the separate PaddleOCR plan on the stored images (zoom FOV, crop upscaling, detection thresholds). |
 | Label in capture but not in search | Search order or budget is the limit. Try zooms before the remaining tiles, a per-camera tile cap, or neighbour panoramas earlier. |
-| Wrong answers are `off_axis` | Add a heading gate to `AgreementSelector`: a candidate needs `abs_heading_offset <= N`, or readings from 2 or more cameras. Tune `N`. |
+| Wrong answers are `off_axis` | Add a heading gate to `AgreementSelector`: a candidate needs `abs_heading_offset <= N`. Tune `N`. |
+| Wrong answers have one camera, correct answers have multiple | Add a `min_agreeing_cameras` gate to `AgreementSelector`, default 1, and tune it offline. |
+| Wrong and correct answers have the same camera support | Do not add a camera gate; improve OCR/search coverage instead. |
 | Wrong answers are `suffix` | Fix how letters attach in zoom crops and region merging. Add parsing tests. |
-| Wrong answers are `other` and single-view | Keep `single_view_confidence=off` if correct answers don't drop. |
+| Wrong answers are `other` and single-view | Keep `single_view_confidence=off` only if it reduces wrong answers without unacceptable loss of correct answers. |
 
 ### Step N3 — A larger dev set and the holdout (USER, needs approval)
 

@@ -324,9 +324,7 @@ def run_case(
     if diagnostics:
         found = _diagnose(case, label if labelled else None, result, decision, prediction, selector)
         report["diagnostics"] = found
-        found["outcome"] = _outcome(
-            report, found, label, prediction, (plan or SearchPlan()).near_camera_m
-        )
+        found["outcome"] = _outcome(report, found, label, prediction)
     return report
 
 
@@ -368,22 +366,16 @@ def _diagnose(case, label, result, decision, prediction, selector):
         for item in result.evidence
         if chosen in _numbers_read(item.observations, compose=item.crop_box is not None)
     ]
-    geometry = []
+    offsets = []
     target_latitude = case.get("target_latitude")
     target_longitude = case.get("target_longitude")
     if target_latitude is not None and target_longitude is not None:
-        target = CameraPosition(target_latitude, target_longitude, None, False)
         for item in supporting:
             bearing = StreetViewFetcher.heading_to_target(
                 item.camera, target_latitude, target_longitude
             )
-            geometry.append(
-                (
-                    abs(GuidedSearch._heading_offset(item.view.heading, bearing)),
-                    StreetViewFetcher.distance_m(item.camera, target),
-                )
-            )
-    offset, distance = min(geometry) if geometry else (None, None)
+            offsets.append(abs(GuidedSearch._heading_offset(item.view.heading, bearing)))
+    offset = min(offsets) if offsets else None
     support = sum(item.confidence >= selector.confidence_threshold for item in readings)
     found["chosen"] = {
         "support": support,
@@ -391,8 +383,7 @@ def _diagnose(case, label, result, decision, prediction, selector):
         "distinct_cameras": len(
             {GuidedSearch._view_key(item.camera, item.view)[:-3] for item in supporting}
         ),
-        "abs_target_offset": None if offset is None else 5 * round(offset / 5),
-        "camera_distance_m": None if distance is None else round(distance),
+        "abs_heading_offset": None if offset is None else 5 * round(offset / 5),
     }
     if prediction is not None:
         if isinstance(selector, AgreementSelector):
@@ -402,7 +393,7 @@ def _diagnose(case, label, result, decision, prediction, selector):
     return found
 
 
-def _outcome(report, found, label, prediction, near_camera_m):
+def _outcome(report, found, label, prediction):
     if not report["covered"] or report["correct"] is None:
         return None
     if report["correct"]:
@@ -410,9 +401,8 @@ def _outcome(report, found, label, prediction, near_camera_m):
     if report["wrong"]:
         if re.sub(r"[A-Z]+$", "", prediction) == re.sub(r"[A-Z]+$", "", label):
             return "suffix"
-        offset = found["chosen"]["abs_target_offset"]
-        distance = found["chosen"]["camera_distance_m"]
-        if offset is not None and offset > _OFF_AXIS_DEGREES and distance > near_camera_m:
+        offset = found["chosen"]["abs_heading_offset"]
+        if offset is not None and offset > _OFF_AXIS_DEGREES:
             return "off_axis"
         return "other"
     if not found["label_in_capture"]:
@@ -493,12 +483,23 @@ def _summarize_diagnostics(reports):
         for item in found
         if "accept_path" in item and item["outcome"] is not None
     )
+    camera_counts = {
+        outcome: dict(
+            Counter(
+                str(item["chosen"]["distinct_cameras"])
+                for item in found
+                if item["outcome"] == outcome and "chosen" in item
+            )
+        )
+        for outcome in ("correct", "wrong")
+    }
     wrong_kinds = {"suffix", "off_axis", "other"}
     return {
         "outcomes": dict(Counter(item["outcome"] for item in found if item["outcome"])),
         "label_in_capture": sum(item.get("label_in_capture") is True for item in found),
         "label_in_search": sum(item.get("label_in_search") is True for item in found),
         "accept_paths": dict(accept_paths),
+        "distinct_camera_counts": camera_counts,
         "not_accepted_label_confidences": sorted(
             item["label_best_confidence"]
             for item in found

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from door_number_detector.core.controlled import SearchPlan
 from door_number_detector.core.guided import SearchLimits
-from door_number_detector.core.replay import _summarize, main, run_case
+from door_number_detector.core.replay import _summarize, _summarize_diagnostics, main, run_case
 
 
 def fixture():
@@ -269,7 +269,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(found["accept_path"], "single_view")
         self.assertTrue(found["label_in_capture"])
         self.assertEqual(found["chosen"]["support"], 1)
-        self.assertEqual(found["chosen"]["abs_target_offset"], 0)
+        self.assertEqual(found["chosen"]["abs_heading_offset"], 0)
 
     def test_disabled_single_view_leaves_label_read_but_not_accepted(self):
         found = self._diagnose(ocr_case("62", tile(90, "62")), single_view_confidence=None)
@@ -294,11 +294,20 @@ class ReplayTests(unittest.TestCase):
             ocr_case("62", tile(90), tile(150, "17")),
             plan=SearchPlan(tile_offsets=(0, 60), tile_pitches=(0,)),
         )
+        near_case = ocr_case("62", tile(90), tile(150, "17"))
+        near_case["target_longitude"] = 0.00001
+        near_case["frames"].insert(1, tile(270))
+        near_off_axis = self._diagnose(
+            near_case,
+            plan=SearchPlan(tile_offsets=(0, 60), tile_pitches=(0,)),
+        )
 
         self.assertEqual(suffix["outcome"], "suffix")
         self.assertEqual(off_axis["outcome"], "off_axis")
-        self.assertEqual(off_axis["chosen"]["abs_target_offset"], 60)
+        self.assertEqual(off_axis["chosen"]["abs_heading_offset"], 60)
         self.assertEqual(off_axis["chosen"]["distinct_cameras"], 1)
+        self.assertEqual(near_off_axis["outcome"], "off_axis")
+        self.assertEqual(near_off_axis["chosen"]["abs_heading_offset"], 60)
 
     def test_cli_diagnostics_summary_is_count_only(self):
         case = ocr_case("4821", tile(90, "4821"))
@@ -329,6 +338,33 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(diagnostics["outcomes"], {"label_not_accepted": 1})
         self.assertEqual(diagnostics["not_accepted_label_confidences"], [99])
         self.assertEqual(diagnostics["wrong_cases"], [])
+        self.assertEqual(diagnostics["distinct_camera_counts"], {"correct": {}, "wrong": {}})
+
+    def test_diagnostics_summarize_distinct_camera_counts(self):
+        reports = [
+            {
+                "id": "c0001",
+                "diagnostics": {
+                    "outcome": "correct",
+                    "accept_path": "agreement",
+                    "chosen": {"distinct_cameras": 2},
+                },
+            },
+            {
+                "id": "c0002",
+                "diagnostics": {
+                    "outcome": "wrong",
+                    "accept_path": "agreement",
+                    "chosen": {"distinct_cameras": 1},
+                },
+            },
+        ]
+
+        summary = _summarize_diagnostics(reports)
+
+        self.assertEqual(
+            summary["distinct_camera_counts"], {"correct": {"2": 1}, "wrong": {"1": 1}}
+        )
 
     def test_cli_rejects_invalid_single_view_confidence(self):
         for value in ("0", "101", "never"):

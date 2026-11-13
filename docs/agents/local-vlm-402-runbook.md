@@ -231,15 +231,29 @@ covered 16/17.
    17 addresses abstain and the median address uses all 12 images. Raising the
    budget to 15 changed no answer. We don't yet know whether the correct number
    appears anywhere in the ~30 captured images for the abstaining addresses.
-3. **Single-view acceptance can't be turned off.** OCR confidence is
-   rounded to a whole percent, so a reading at 99.5% or above counts as 100.
-   Single-view confidence 100 therefore still accepts one image. The
-   "min views 3–6" runs did not test multi-view agreement on its own. At the
-   default 99, the single-view path gives 1 correct and 1 wrong answer.
-4. **One wrong answer survives every strict setting.** It is read at 100 by
-   rounding, in one or more images. Without per-case diagnostics we can't tell
-   whether it is a neighbouring plaque, a number that isn't a door number, a
-   suffix mismatch (for example `12` against `12A`) or a label problem.
+3. **Agreement-only acceptance now works.** OCR confidence is rounded to a whole
+  percent, so confidence 100 still allows readings at 99.5% or above. The new
+  `single_view_confidence=off` switch removes this exception completely.
+  Agreement-only defaults produce 3 correct and 1 wrong, compared with 4 correct
+  and 2 wrong at defaults. The extra agreement does not by itself clear the
+  remaining wrong result.
+4. **Diagnostics identify two different false accepts.** With default settings,
+  c0017 is a single-view wrong at a 25° target offset; wide offsets or turning
+  single-view acceptance off removes it. c0006 remains in every run: it is read
+  at 99%, at the target heading, in one camera about 9 m from the target. In
+  agreement-only mode, two views in that same camera support it. It is not
+  `off_axis`; it may be a registry error, but it is counted as wrong until
+  independently verified.
+5. **Recall is limited before search acceptance.** The registry label appears
+  in any recorded image/crop OCR for only 7/17 cases and in the search for 5/17.
+  Two captured labels are not reached by the bounded search. Ten labels are
+  absent from the OCR in all captured frames/crops. This points to capture/OCR
+  coverage as the larger recall limit, with search order/budget a smaller one.
+6. **Cross-camera support is the next question.** The remaining wrong c0006 has
+  support 2 but only 1 distinct camera and a 0° target offset. A heading gate
+  would not reject it. Before adding a multi-camera acceptance rule, report the
+  accepted distinct-camera count distribution for correct and wrong cases; it
+  may reject correct one-camera cases too.
 5. **The dev set is too small for the gate.** One wrong answer in 5 accepted is
    20%. To support a wrong share of 5% or less at 95% confidence, we need about
    60 accepted answers with no wrong ones (rule of three). At the observed
@@ -259,8 +273,37 @@ covered 16/17.
    criterion 4 (p95 ≤ 120 s) still needs a live check, but OCR is not the
    bottleneck.
 
+### N2 count-only diagnostics (2026-11-13)
+
+All four replays covered 17/17 and shared only sanitized summaries. Captured OCR
+contained the expected label in 7/17 cases; the bounded search encountered it in
+5/17. Thus 10 labels were absent from the OCR of every captured frame/crop and 2
+more were present in the capture but not reached by the search. Five label reads
+were found by search but not accepted or incorrect; one unaccepted label read was
+98% at defaults, and two reads (98%, 99%) were unaccepted with single-view off.
+
+| Setting | Correct/wrong | Accepted | Wrong share | Accepted path | Wrong case evidence |
+|---|---:|---:|---:|---|---|
+| Defaults | 4/2 | 6 | 33% | 4 correct single, 2 wrong single | c0006: support 1, 1 camera, 0°; c0017: support 1, 1 camera, 25° |
+| Defaults, single-view off | 3/1 | 4 | 25% | 3 correct agreement, 1 wrong agreement | c0006: support 2, 1 camera, 0° |
+| Wide offsets | 4/1 | 5 | 20% | 4 correct single, 1 wrong single | c0006: support 1, 1 camera, 0° |
+| Wide offsets, single-view off | 3/1 | 4 | 25% | 3 correct agreement, 1 wrong agreement | c0006: support 2, 1 camera, 0° |
+
+Wide offsets removed c0017 without reducing correct answers. Turning off
+single-view acceptance also removes c0017, but removes one correct answer too.
+Wrong c0006 survives as two same-camera views at the target heading, so neither a
+confidence-100 threshold nor more within-camera agreement solves it. Its mismatch
+could be a bad registry label; absent an independent label check, it remains a
+wrong answer for the gate. There is no evidence for an off-axis explanation.
+
+Next, get aggregate accepted camera-count histograms for correct and wrong cases.
+Only add a multi-camera acceptance rule if correct cases have more camera support
+than c0006; otherwise it would suppress valid answers without addressing the
+observed error. Ten-of-17 capture misses are an OCR/capture-coverage ceiling; the
+two label reads missed by search point to a smaller search-order/budget gap.
+
 Decision: don't freeze settings, don't change defaults, and don't run the U5
-holdout. Next steps are in the "Status after U4 round 1" section of
+holdout. Next steps are in the "Status after N2 diagnostics" section of
 `docs/agents/discovery-search-plan.md`.
 
 ## Results (measured 2026-11-11 on WSTPPORT402)
