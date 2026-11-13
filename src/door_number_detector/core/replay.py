@@ -486,9 +486,9 @@ def _summarize_diagnostics(reports):
     camera_counts = {
         outcome: dict(
             Counter(
-                str(item["chosen"]["distinct_cameras"])
-                for item in found
-                if item["outcome"] == outcome and "chosen" in item
+                str(report["diagnostics"]["chosen"]["distinct_cameras"])
+                for report in reports
+                if report[outcome] is True and "chosen" in report["diagnostics"]
             )
         )
         for outcome in ("correct", "wrong")

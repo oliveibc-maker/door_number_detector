@@ -344,6 +344,8 @@ class ReplayTests(unittest.TestCase):
         reports = [
             {
                 "id": "c0001",
+                "correct": True,
+                "wrong": False,
                 "diagnostics": {
                     "outcome": "correct",
                     "accept_path": "agreement",
@@ -352,6 +354,8 @@ class ReplayTests(unittest.TestCase):
             },
             {
                 "id": "c0002",
+                "correct": False,
+                "wrong": True,
                 "diagnostics": {
                     "outcome": "wrong",
                     "accept_path": "agreement",
