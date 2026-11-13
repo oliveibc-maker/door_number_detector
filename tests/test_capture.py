@@ -9,7 +9,7 @@ from PIL import Image
 
 from door_number_detector.core import capture
 from door_number_detector.core.controlled import SearchPlan
-from door_number_detector.core.google_street_view import CameraPosition
+from door_number_detector.core.google_street_view import CameraPosition, PanoramaNeighbor
 from door_number_detector.core.ocr import OCRReading
 from door_number_detector.core.replay import run_case
 
@@ -140,6 +140,53 @@ class CaptureTests(unittest.TestCase):
                 max_addresses=1,
             )
         self.assertEqual(street_view.requests, [])
+
+    def test_output_inside_any_git_checkout_is_refused(self):
+        (self.root / ".git").mkdir()
+        with self.assertRaisesRegex(ValueError, "outside the repository"):
+            capture._outside_repository(self.root / "capture")
+
+    def test_neighbor_records_are_the_two_nearest_cameras_that_were_captured(self):
+        street_view = FakeStreetView()
+        cameras = [CameraPosition(0, 0.001 * index, None, False, f"n{index}") for index in range(3)]
+        street_view.find_neighbor_cameras = lambda camera, **kwargs: [
+            PanoramaNeighbor(cameras[0], 30.0, 0.0),
+            PanoramaNeighbor(cameras[1], 10.0, 0.0),
+            PanoramaNeighbor(cameras[2], 20.0, 0.0),
+        ]
+        output = self.root / "capture"
+        capture.capture_evaluation_set(
+            pd.read_excel(self.workbook, dtype={"NOME_COMPLETO_PORTA": str}),
+            output,
+            street_view=street_view,
+            ocr_service=EmptyOcr(),
+            max_addresses=1,
+            max_images_per_address=40,
+        )
+
+        case = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["cases"][0]
+        self.assertEqual([item["pano_id"] for item in case["neighbors"]], ["n1", "n2"])
+        fetched = {request[0].pano_id for request in street_view.requests}
+        self.assertTrue({"n1", "n2"} <= fetched)
+        self.assertNotIn("n0", fetched)
+
+    def test_fetch_failures_are_counted(self):
+        street_view = FakeStreetView()
+
+        def failing_image(*args, **kwargs):
+            raise RuntimeError("fetch failed")
+
+        street_view.get_image = failing_image
+        summary = capture.capture_evaluation_set(
+            pd.read_excel(self.workbook, dtype={"NOME_COMPLETO_PORTA": str}),
+            self.root / "capture",
+            street_view=street_view,
+            ocr_service=EmptyOcr(),
+            max_addresses=1,
+            max_images_per_address=2,
+        )
+        self.assertEqual(summary["fetch_errors"], 2)
+        self.assertEqual(summary["images_saved"], 0)
 
     def test_ocr_records_keep_text_boxes_for_offline_replay(self):
         class OneReadingOcr(EmptyOcr):

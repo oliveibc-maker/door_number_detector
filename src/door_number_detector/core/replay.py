@@ -24,6 +24,9 @@ from door_number_detector.core.ocr import DoorNumberOCR, OCRReading
 from door_number_detector.core.parsing import parse_ocr_text
 from door_number_detector.core.perception import LocalHTTPPerception
 
+_LABELLED_CATEGORIES = frozenset({"visible", "registry"})
+_DEFAULT_PLAN = SearchPlan()
+
 
 class ReplayCoverageError(ValueError):
     pass
@@ -238,12 +241,12 @@ def run_case(
     if not isinstance(case_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", case_id) is None:
         raise ValueError("replay IDs must be sanitized identifiers")
     category = case["category"]
-    if category not in {"visible", "registry", "uncertain", "no_number_visible", "no_building"}:
+    if category not in {*_LABELLED_CATEGORIES, "uncertain", "no_number_visible", "no_building"}:
         raise ValueError("invalid replay category")
     if perception_mode not in {"recorded", "ocr"}:
         raise ValueError("invalid replay perception mode")
     label = case.get("label")
-    labelled = category in {"visible", "registry"}
+    labelled = category in _LABELLED_CATEGORIES
     if labelled and (not isinstance(label, str) or not label.strip()):
         raise ValueError("visible cases require a manual label")
     if labelled:
@@ -252,7 +255,7 @@ def run_case(
             raise ValueError("visible cases require one unambiguous manual label")
         label = labels[0]
     scene = ReplayScene(
-        case,
+        {key: value for key, value in case.items() if key != "label"},
         base_dir=base_dir,
         allow_image_files=allow_image_files,
         view_tolerance_degrees=view_tolerance_degrees,
@@ -328,7 +331,7 @@ def _summarize(reports):
     categories = {}
     for category in sorted({report["category"] for report in reports}):
         group = [report for report in reports if report["category"] == category]
-        labelled = category in {"visible", "registry"}
+        labelled = category in _LABELLED_CATEGORIES
         scored = [report for report in group if report["correct"] is not None]
         scored_reports = scored if labelled else group
         accepted = sum(report["accepted"] for report in scored_reports)
@@ -394,11 +397,13 @@ def main(argv=None):
     parser.add_argument("--perception", choices=("recorded", "ocr"), default="recorded")
     parser.add_argument("--min-agreeing-views", type=int, default=2)
     parser.add_argument("--single-view-confidence", type=int, default=99)
-    parser.add_argument("--near-camera-meters", type=float, default=5.0)
-    parser.add_argument("--tile-offsets", type=_float_tuple, default=(0, -25, 25, -50, 50))
-    parser.add_argument("--tile-pitches", type=_float_tuple, default=(0,))
-    parser.add_argument("--tile-fov", type=int, default=30)
-    parser.add_argument("--max-regions-per-view", type=int, default=3)
+    parser.add_argument("--near-camera-meters", type=float, default=_DEFAULT_PLAN.near_camera_m)
+    parser.add_argument("--tile-offsets", type=_float_tuple, default=_DEFAULT_PLAN.tile_offsets)
+    parser.add_argument("--tile-pitches", type=_float_tuple, default=_DEFAULT_PLAN.tile_pitches)
+    parser.add_argument("--tile-fov", type=int, default=_DEFAULT_PLAN.tile_fov)
+    parser.add_argument(
+        "--max-regions-per-view", type=int, default=_DEFAULT_PLAN.max_regions_per_view
+    )
     parser.add_argument("--view-tolerance-degrees", type=float, default=0)
     parser.add_argument("--allow-image-files", action="store_true")
     parser.add_argument("--pixel-ocr", action="store_true")
@@ -478,11 +483,14 @@ def main(argv=None):
         "limits": asdict(limits),
         "perception": args.model or args.perception,
         "pixel_ocr": args.pixel_ocr,
-        "min_agreeing_views": args.min_agreeing_views,
-        "single_view_confidence": args.single_view_confidence,
-        "search_plan": asdict(plan),
         "view_tolerance_degrees": args.view_tolerance_degrees,
     }
+    if args.perception == "ocr":
+        configuration.update(
+            min_agreeing_views=args.min_agreeing_views,
+            single_view_confidence=args.single_view_confidence,
+            search_plan=asdict(plan),
+        )
     output = {"configuration": configuration, "summary": _summarize(reports)}
     if not args.summary_only:
         output["cases"] = reports

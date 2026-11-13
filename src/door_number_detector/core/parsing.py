@@ -9,9 +9,8 @@ KEYWORD_PATTERN = re.compile(
 )
 DOOR_NUMBER_PATTERN = re.compile(r"[A-Za-z]?\d{1,4}(?:[ -]?[A-Za-z](?![^\W\d_]))?")
 POSTAL_CODE_PATTERN = re.compile(r"\b\d{4}\s?-\s?\d{3}\b")
-PHONE_NUMBER_PATTERN = re.compile(
-    r"(?<!\w)(?:\d{7,}|\d{3}[ .-]\d{3}[ .-]\d{3}|\d{3}[ .-]\d{4}|\d{4}[ .-]\d{3})(?!\w)"
-)
+PHONE_DIGIT_COUNT = 7
+NUMERIC_TOKEN_PATTERN = re.compile(r"\b\d+\b")
 # Google's copyright, as OCR misreads it: "© 2023 Google", "2023Go0gle", "0-2023Gocqle".
 # Street View prints it in the bottom strip and sometimes inside the panorama itself,
 # so a whole OCR line that looks like it is dropped instead of being split into
@@ -38,7 +37,8 @@ def parse_ocr_text(text: str, log_info: Callable[[str], None] | None = None) -> 
             log_info(f"OCR: ignored Google watermark text '{text.strip()}'")
         return []
     upper_text = POSTAL_CODE_PATTERN.sub(" ", upper_text)
-    if PHONE_NUMBER_PATTERN.search(upper_text):
+    # Only all-digit tokens count, so a line such as "012 2024G 15" is not mistaken for a phone number.
+    if sum(len(token) for token in NUMERIC_TOKEN_PATTERN.findall(upper_text)) >= PHONE_DIGIT_COUNT:
         return []
     keyword_hits = KEYWORD_PATTERN.findall(upper_text)
     if keyword_hits:

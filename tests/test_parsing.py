@@ -61,7 +61,7 @@ class OcrParsingTests(unittest.TestCase):
         self.assertEqual(parse_ocr_text("G12"), ["G12"])
 
     def test_phone_numbers_are_ignored(self):
-        for text in ("912345678", "Tel 912 345 678"):
+        for text in ("912345678", "Tel 912 345 678", "21 845 12 34"):
             with self.subTest(text=text):
                 self.assertEqual(parse_ocr_text(text), [])
 

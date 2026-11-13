@@ -116,6 +116,7 @@ class DetectorDependencyTests(unittest.TestCase):
         perception_mode="ocr",
         guided_planner=None,
         guided_perception=None,
+        **config_overrides,
     ):
         return self.detector_type(
             config=SimpleNamespace(
@@ -127,6 +128,7 @@ class DetectorDependencyTests(unittest.TestCase):
                 guided_min_agreeing_views=2,
                 guided_single_view_confidence=99,
                 guided_near_camera_meters=5.0,
+                **config_overrides,
             ),
             database_manager=database,
             street_view_fetcher=street_view,
@@ -337,8 +339,22 @@ class DetectorDependencyTests(unittest.TestCase):
             self.assertIsInstance(detector.candidate_selector, AgreementSelector)
             self.assertIsInstance(detector.sweep.candidate_selector, CandidateSelector)
             self.assertIsNot(detector.candidate_selector, detector.sweep.candidate_selector)
+            self.assertIs(detector.guided_search.candidate_selector, detector.candidate_selector)
         finally:
             detector.close()
+
+    def test_guided_vlm_rejects_a_single_local_model_setting(self):
+        for settings in ({"local_vlm_chat_url": "http://127.0.0.1:1"}, {"local_vlm_model": "m"}):
+            with self.subTest(settings=settings):
+                with self.assertRaisesRegex(ValueError, "LOCAL_VLM_CHAT_URL and LOCAL_VLM_MODEL"):
+                    self._make_detector(
+                        FakeDatabase(),
+                        FakeStreetView(),
+                        FakeOCR(),
+                        detection_strategy="guided",
+                        perception_mode="vlm",
+                        **settings,
+                    )
 
     def test_guided_vlm_requires_both_local_model_settings(self):
         with self.assertRaisesRegex(ValueError, "requires a configured local planner"):

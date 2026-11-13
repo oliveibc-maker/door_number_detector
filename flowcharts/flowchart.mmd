@@ -10,7 +10,7 @@ flowchart TD
     H -->|No: ZERO_RESULTS| I["Outcome: no imagery"]
     H -->|"Yes, or lookup failed (use the coordinate)"| STR{"Detection strategy?"}
     STR -->|Sweep (default)| J["Sweep heading offsets, pitch, and FOV"]
-    STR -->|Opt-in guided| GW["Application-owned queue: wide views, zooms, nearby panoramas, short fallback"]
+    STR -->|Opt-in guided| GW["Application-owned queue: FOV 30 tiles facing the building (both sides of the road when the camera is near the address point), then zooms and nearby panoramas"]
     GW --> GB{"Untried view and image/move budget available?"}
     GB -->|No| GE{"Any usable guided image?"}
     GE -->|No| N
@@ -21,12 +21,11 @@ flowchart TD
     GU -->|Yes| GO["Run PaddleOCR; retain all observations and candidate provenance"]
     GO --> GF{"Accepted by threshold and independent-view agreement?"}
     GF -->|Yes| R
-    GF -->|No| GP["Bounded local perception: plaque boxes only; discover bounded neighbors"]
-    GP["PaddleOCR boxes nominate zooms; VLM localization only in vlm mode"] --> GC["OCR up to three padded crops; preserve plaque corners"]
+    GF -->|No| GP["PaddleOCR text boxes nominate zoom regions (VLM localization only in vlm mode)"]
+    GP --> GC["Fetch a zoomed view and OCR up to three padded crops per tile"]
     GC --> GCF{"Agreement selector accepts?"}
     GCF -->|Yes| R
-    GCF -->|No| GT["Optional crop transcription: diagnostic agreement only"]
-    GT --> GV["Queue targeted zooms and unseen neighbors; re-aim after moves; enforce all ceilings"]
+    GCF -->|No| GV["Queue targeted zooms and unseen neighbors; re-aim after moves; enforce all ceilings"]
     GV --> GW
     J --> K["Fetch image from the resolved camera"]
     K --> L{"Usable image?"}
@@ -50,7 +49,7 @@ flowchart TD
     J -.->|Cancel requested| CA["Outcome: cancelled"]
     J -.->|Unexpected error| FA["Outcome: failed"]
     GW -.->|Cancel requested| CA
-    GP -.->|Transport or schema error| FA
+    GP -.->|Transport or schema error (vlm mode)| FA
     CA --> S
     FA --> S
     S --> SC{"Cancelled?"}

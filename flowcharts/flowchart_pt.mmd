@@ -10,7 +10,7 @@ flowchart TD
     H -->|Não: ZERO_RESULTS| I["Resultado: sem imagens"]
     H -->|"Sim, ou consulta falhou (usar a coordenada)"| STR{"Estratégia de deteção?"}
     STR -->|Varrimento (predefinido)| J["Percorrer direções, inclinações e FOV"]
-    STR -->|Guiada, opcional| GW["Fila da aplicação: vistas amplas, ampliações, panoramas próximos e alternativas limitadas"]
+    STR -->|Guiada, opcional| GW["Fila da aplicação: vistas FOV 30 voltadas para o edifício (ambos os lados da rua se a câmara estiver junto ao ponto da morada), depois ampliações e panoramas próximos"]
     GW --> GB{"Vista nova e limites de imagens/movimentos disponíveis?"}
     GB -->|Não| GE{"Alguma imagem guiada utilizável?"}
     GE -->|Não| N
@@ -21,12 +21,11 @@ flowchart TD
     GU -->|Sim| GO["Executar PaddleOCR; reter observações e origem dos candidatos"]
     GO --> GF{"Aceite pelo limiar e concordância entre vistas?"}
     GF -->|Sim| R
-    GF -->|Não| GP["Perceção local limitada: apenas caixas de placas; descobrir panoramas próximos"]
-    GP["Caixas PaddleOCR propõem ampliações; localização VLM só no modo vlm"] --> GC["OCR em até três recortes com margem; preservar cantos das placas"]
+    GF -->|Não| GP["Caixas de texto do PaddleOCR propõem regiões de ampliação (localização VLM só no modo vlm)"]
+    GP --> GC["Obter vista ampliada e OCR em até três recortes com margem por vista"]
     GC --> GCF{"Seletor de concordância aceita?"}
     GCF -->|Sim| R
-    GCF -->|Não| GT["Transcrição opcional do recorte: concordância apenas para diagnóstico"]
-    GT --> GV["Enfileirar ampliações e panoramas novos; recalcular direção e aplicar limites"]
+    GCF -->|Não| GV["Enfileirar ampliações e panoramas novos; recalcular direção e aplicar limites"]
     GV --> GW
     J --> K["Obter imagem a partir da câmara resolvida"]
     K --> L{"Imagem utilizável?"}
@@ -50,7 +49,7 @@ flowchart TD
     J -.->|Cancelamento pedido| CA["Resultado: cancelado"]
     J -.->|Erro inesperado| FA["Resultado: falhou"]
     GW -.->|Cancelamento pedido| CA
-    GP -.->|Erro de transporte ou esquema| FA
+    GP -.->|Erro de transporte ou esquema (modo vlm)| FA
     CA --> S
     FA --> S
     S --> SC{"Cancelado?"}

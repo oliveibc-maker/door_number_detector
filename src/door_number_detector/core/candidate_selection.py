@@ -67,10 +67,7 @@ class CandidateSelector:
         if winner is None or not self._qualifies(winner):
             return False
         if self._suspicion(winner.number) is not Suspicion.CLEAN:
-            self.logger.info(
-                "Early stop skipped for suspicious candidate '%s' — continuing sweep.",
-                winner.number,
-            )
+            self.logger.info("Early stop skipped for suspicious candidate; continuing search.")
             return False
         return True
 
@@ -103,26 +100,16 @@ class CandidateSelector:
 
         clean = self._first_qualified(ranked, Suspicion.CLEAN, winner.number)
         if clean is not None:
-            self.logger.info(
-                "Replacing suspicious candidate '%s' with clean candidate '%s'.",
-                winner.number,
-                clean.number,
-            )
+            self.logger.info("Replacing suspicious candidate with clean candidate.")
             return clean
 
         if suspicion is Suspicion.YEAR_LIKE:
             fragment = self._first_qualified(ranked, Suspicion.WATERMARK_FRAGMENT, winner.number)
             if fragment is not None:
-                self.logger.info(
-                    "Replacing year-like candidate '%s' with watermark fragment '%s'.",
-                    winner.number,
-                    fragment.number,
-                )
+                self.logger.info("Replacing year-like candidate with watermark fragment.")
                 return fragment
 
-        self.logger.info(
-            "Keeping suspicious candidate '%s' without a qualified alternative.", winner.number
-        )
+        self.logger.info("Keeping suspicious candidate without a qualified alternative.")
         return winner
 
 

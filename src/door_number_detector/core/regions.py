@@ -10,7 +10,7 @@ from door_number_detector.core.parsing import GOOGLE_WATERMARK_PATTERN
 Region = tuple[float, float, float, float]
 
 
-def _normalized_box(box: object) -> Region | None:
+def _clamped_box(box: object) -> Region | None:
     if not isinstance(box, (tuple, list)) or len(box) != 4:
         return None
     if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in box):
@@ -64,7 +64,7 @@ def propose_regions(
         raise ValueError("limit must be a non-negative integer")
     ranked = []
     for index, observation in enumerate(observations):
-        box = _normalized_box(observation.box)
+        box = _clamped_box(observation.box)
         if box is None or box[1] >= 1 - WATERMARK_STRIP_FRACTION:
             continue
         if GOOGLE_WATERMARK_PATTERN.search(observation.text.upper()):

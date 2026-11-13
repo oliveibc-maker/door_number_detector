@@ -172,9 +172,7 @@ class AgreementSelectorTests(unittest.TestCase):
         self.assertEqual(result, accepted(candidate("17", 85, 10)))
 
     def test_single_view_exception_requires_high_confidence_and_clean_number(self):
-        self.assertEqual(
-            self.selector.select([candidate("17", 99)]), accepted(candidate("17", 99))
-        )
+        self.assertEqual(self.selector.select([candidate("17", 99)]), accepted(candidate("17", 99)))
         self.assertEqual(
             self.selector.select([candidate("2024", 99)]),
             Decision(candidate("2024", 99), accepted=False),

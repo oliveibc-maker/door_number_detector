@@ -33,7 +33,9 @@ _MANUAL_CATEGORIES = {"visible", "uncertain", "no_number_visible", "no_building"
 
 def _outside_repository(path: Path) -> Path:
     resolved = path.expanduser().resolve()
-    if resolved.is_relative_to(REPO_ROOT.resolve()):
+    # REPO_ROOT is wrong for an installed package, so also refuse any path inside a git checkout.
+    inside_checkout = any((parent / ".git").exists() for parent in (resolved, *resolved.parents))
+    if inside_checkout or resolved.is_relative_to(REPO_ROOT.resolve()):
         raise ValueError("capture output must be outside the repository")
     return resolved
 
@@ -91,14 +93,24 @@ def _ocr_records(readings) -> list[dict[str, object]]:
 
 
 class _CaseCapture:
-    def __init__(self, street_view, ocr_service, output_dir: Path, case_id: str, max_images: int):
+    def __init__(
+        self,
+        street_view,
+        ocr_service,
+        output_dir: Path,
+        case_id: str,
+        max_images: int,
+        plan: SearchPlan,
+    ):
         self.street_view = street_view
         self.ocr_service = ocr_service
         self.output_dir = output_dir
         self.case_id = case_id
         self.max_images = max_images
+        self.plan = plan
         self.attempted_images = 0
         self.saved_images = 0
+        self.fetch_errors = 0
         self.ocr_errors = 0
         self.seen: set[tuple[object, ...]] = set()
         self.frames: list[dict[str, object]] = []
@@ -116,6 +128,7 @@ class _CaseCapture:
                 camera, heading=view.heading, pitch=view.pitch, fov=view.fov
             )
         except Exception:
+            self.fetch_errors += 1
             return True
         if image is None:
             return True
@@ -132,7 +145,7 @@ class _CaseCapture:
             readings = []
             self.ocr_errors += 1
         observations = GuidedSearch._observations_from_readings(self.attempted_images, readings)
-        regions = propose_regions(observations, limit=3)
+        regions = propose_regions(observations, limit=self.plan.max_regions_per_view)
         crop_records = []
         for region in regions:
             pixel_box = crop_pixel_box(region, image)
@@ -169,7 +182,7 @@ class _CaseCapture:
                 "crops": crop_records,
             }
         )
-        if view.fov >= 20:
+        if view.fov >= self.plan.zoom_source_min_fov:
             for region in regions:
                 if self.attempted_images >= self.max_images:
                     break
@@ -218,6 +231,7 @@ def capture_evaluation_set(
     saved_images = 0
     no_imagery = 0
     ocr_errors = 0
+    fetch_errors = 0
     metadata_before = street_view.get_call_counts()[1]
     for row_number, row in enumerate(rows, start=1):
         case_id = f"c{row_number:04d}"
@@ -233,10 +247,12 @@ def capture_evaluation_set(
             no_imagery += 1
             continue
         heading = StreetViewFetcher.heading_to_target(camera, latitude, longitude)
-        capture = _CaseCapture(street_view, ocr_service, root, case_id, max_images_per_address)
         main_plan = SearchPlan(
             tile_offsets=(0, -25, 25, -50, 50, -75, 75),
             tile_pitches=(0,),
+        )
+        capture = _CaseCapture(
+            street_view, ocr_service, root, case_id, max_images_per_address, main_plan
         )
         for view in initial_views(camera, target, main_plan):
             if capture.attempted_images >= max_images_per_address:
@@ -249,9 +265,10 @@ def capture_evaluation_set(
                 neighbors = street_view.find_neighbor_cameras(camera, heading=heading, max_probes=4)
             except Exception:
                 neighbors = []
-        neighbor_records = [_camera_record(item.camera) for item in neighbors[:2]]
+        nearest = sorted(neighbors, key=lambda item: item.distance_m)[:2]
+        neighbor_records = [_camera_record(item.camera) for item in nearest]
         neighbor_plan = SearchPlan(tile_offsets=(0, -25, 25), tile_pitches=(0,))
-        for neighbor in sorted(neighbors, key=lambda item: item.distance_m)[:2]:
+        for neighbor in nearest:
             neighbor_heading = StreetViewFetcher.heading_to_target(
                 neighbor.camera, latitude, longitude
             )
@@ -296,6 +313,7 @@ def capture_evaluation_set(
         attempted_images += capture.attempted_images
         saved_images += capture.saved_images
         ocr_errors += capture.ocr_errors
+        fetch_errors += capture.fetch_errors
         _atomic_write_manifest(manifest_path, cases)
 
     metadata_calls = max(0, street_view.get_call_counts()[1] - metadata_before)
@@ -308,6 +326,7 @@ def capture_evaluation_set(
         "images_saved": saved_images,
         "metadata_calls": metadata_calls,
         "ocr_errors": ocr_errors,
+        "fetch_errors": fetch_errors,
         "estimated_image_cost_eur": round(attempted_images * IMAGE_COST_EUR, 4),
     }
     return result
