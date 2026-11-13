@@ -84,6 +84,15 @@ Median/P90 OCR time per case: 9.50/25.74 seconds. This matches the earlier
 replay `label_in_capture` count of 7/17. See O2 in `ocr-coverage-plan.md` for
 the no-spend parameter comparisons; no defaults have changed.
 
+O2 one-knob runs (all 17 cases, 510 images): no setting changed `label_read`
+from 7/17. A 1280 detection limit raised labels at 99% from 4 to 6 and labels at
+99% in 2+ images from 3 to 4, with repeated distractors unchanged at 2 and median
+time 12.7 s per case. 1920 gave the same counts. 3x upscale and unclip ratio 2.0
+were worse; lower thresholds and crop padding 0.3 each added one label at 99%.
+OCR parameters only change confidence for labels already read; they do not
+reach the 10 unread addresses. Full table and the next steps (combination runs,
+then an approved EUR 0.90 FOV 15 grid capture) are in `ocr-coverage-plan.md`.
+
 The actual smoke-test service used `http://127.0.0.1:8080` with the web server kept
 out of that port. The corporate HTTPS proxy is for Google requests only; local
 model transport deliberately ignores proxy environment variables. A refusal on

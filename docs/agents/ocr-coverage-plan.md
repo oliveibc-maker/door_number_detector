@@ -77,6 +77,60 @@ Compare each run with O1. Share summaries only.
 
 Then combine the helpful knobs in one run.
 
+Measured on 402 (2026-11-13), 17 cases and 510 images each:
+
+| Run | Read | At 99% | At 99% in 2+ | Distractor cases | Repeated distractor cases | Median / P90 s |
+|---|---:|---:|---:|---:|---:|---:|
+| O1 baseline | 7 | 4 | 3 | 4 | 2 | 9.5 / 25.7 |
+| O2a limit 1280 | 7 | 6 | 4 | 7 | 2 | 12.7 / 32.4 |
+| O2b limit 1920 | 7 | 6 | 4 | 7 | 2 | 12.9 / 30.6 |
+| O2c upscale 3, limit 1920 | 7 | 5 | 2 | 6 | 3 | 24.6 / 46.6 |
+| O2d thresholds 0.1/0.3 | 7 | 5 | 3 | 4 | 2 | 8.5 / 24.1 |
+| O2e unclip 2.0 | 7 | 4 | 2 | 4 | 2 | 7.9 / 23.9 |
+| O2f crop padding 0.3 | 7 | 5 | 3 | 3 | 2 | 9.0 / 27.5 |
+
+Findings:
+
+- **No setting raises `label_read`.** Under the decision rule below, OCR
+  parameters are not the lever for the 10 unread addresses: PaddleOCR never
+  reads their label at any confidence, in any stored frame or crop.
+- Settings only change confidence for labels already read. The detection limit
+  of 1280 (hypothesis 1) is the best single knob: 6 labels at 99% and 4 in 2+
+  images, with repeated distractors unchanged at 2. It also raises single-image
+  distractor cases from 4 to 7, which matters only while single-view acceptance
+  is on. 1920 gives the same counts; 1280 is cheaper.
+- 3x upscale (hypothesis 2) and unclip 2.0 (hypothesis 4) are worse. Lower
+  thresholds (3) and crop padding 0.3 (5) each add one label at 99%; padding
+  also lowers distractor cases to 3.
+
+### Step O2g — Combinations (USER, no spend)
+
+| Run | Flags |
+|---|---|
+| O2g1 | `--det-limit-side-len 1280 --crop-padding 0.3` |
+| O2g2 | `--det-limit-side-len 1280 --crop-padding 0.3 --det-db-thresh 0.1 --det-db-box-thresh 0.3` |
+
+## Step O4 — Do the plaques ever reach the camera at readable size? (needs approval)
+
+Zoom views are only fetched for regions where OCR already sees text in a FOV 30
+tile. If PaddleOCR cannot detect the plaque at FOV 30, the search never zooms on
+it, and no offline OCR setting can fix that. The manual confirmations were made
+in the Street View viewer, where the user can zoom far beyond a 640 px FOV 30
+tile.
+
+Test this before more tuning: for the 10 addresses whose label is never read,
+capture a fixed FOV 15 grid around the target heading (offsets −30 to +30 in
+10° steps, pitch 0 and 10; 14 images each), then run `ocr_eval` on it.
+
+- Cost: 10 × 14 × EUR 0.0064 = EUR 0.90. Needs a `--grid` capture mode and the
+  user's approval of the spend.
+- If the grid reads several of the 10 labels, add an OCR-independent zoom sweep
+  to the search (a few FOV 15 views at the target heading) and re-capture N3
+  with it.
+- If it reads none, the labels are not legible at Street View's 640 px limit from
+  these cameras. Then only a different recognizer or neighbouring panoramas
+  could help, and the recall ceiling on this data is about 7/17.
+
 ## Decision rule
 
 Pick the setting with the most `label_at_threshold_2plus`, then `label_read`,
