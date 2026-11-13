@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -25,6 +25,28 @@ def fixture():
             }
         ],
     }
+
+
+def tile(heading, *texts):
+    # Boxes in the watermark strip propose no zoom regions, so tiles need no crop records.
+    ocr = [{"text": text, "confidence": 0.99, "box": [0.2, 0.95, 0.1, 0.04]} for text in texts]
+    return {"heading": heading, "fov": 30, "ocr": ocr}
+
+
+def ocr_case(label, *frames):
+    return {
+        "id": "c0001",
+        "category": "visible",
+        "label": label,
+        "camera": {"latitude": 0, "longitude": 0},
+        "heading": 90,
+        "target_latitude": 0,
+        "target_longitude": 0.001,
+        "frames": list(frames),
+    }
+
+
+ONE_TILE = SearchPlan(tile_offsets=(0,), tile_pitches=(0,))
 
 
 class ReplayTests(unittest.TestCase):
@@ -233,6 +255,86 @@ class ReplayTests(unittest.TestCase):
         case["frames"][0]["image"] = "unapproved.png"
         with self.assertRaisesRegex(ValueError, "explicit permission"):
             run_case(case)
+
+    def _diagnose(self, case, **kwargs):
+        kwargs.setdefault("plan", ONE_TILE)
+        report = run_case(case, perception_mode="ocr", diagnostics=True, **kwargs)
+        self.assertTrue(report["covered"])
+        return report["diagnostics"]
+
+    def test_diagnostics_report_single_view_acceptance(self):
+        found = self._diagnose(ocr_case("62", tile(90, "62")))
+
+        self.assertEqual(found["outcome"], "correct")
+        self.assertEqual(found["accept_path"], "single_view")
+        self.assertTrue(found["label_in_capture"])
+        self.assertEqual(found["chosen"]["support"], 1)
+        self.assertEqual(found["chosen"]["abs_target_offset"], 0)
+
+    def test_disabled_single_view_leaves_label_read_but_not_accepted(self):
+        found = self._diagnose(ocr_case("62", tile(90, "62")), single_view_confidence=None)
+
+        self.assertEqual(found["outcome"], "label_not_accepted")
+        self.assertEqual(found["label_best_confidence"], 99)
+        self.assertNotIn("accept_path", found)
+
+    def test_diagnostics_separate_capture_and_search_misses(self):
+        missing = self._diagnose(ocr_case("17", tile(90, "62")), single_view_confidence=None)
+        unsearched = self._diagnose(
+            ocr_case("17", tile(90, "62"), tile(200, "17")), single_view_confidence=None
+        )
+
+        self.assertEqual(missing["outcome"], "label_not_in_capture")
+        self.assertEqual(unsearched["outcome"], "label_not_in_search")
+        self.assertTrue(unsearched["label_in_capture"])
+
+    def test_wrong_answers_are_classified(self):
+        suffix = self._diagnose(ocr_case("62A", tile(90, "62")))
+        off_axis = self._diagnose(
+            ocr_case("62", tile(90), tile(150, "17")),
+            plan=SearchPlan(tile_offsets=(0, 60), tile_pitches=(0,)),
+        )
+
+        self.assertEqual(suffix["outcome"], "suffix")
+        self.assertEqual(off_axis["outcome"], "off_axis")
+        self.assertEqual(off_axis["chosen"]["abs_target_offset"], 60)
+        self.assertEqual(off_axis["chosen"]["distinct_cameras"], 1)
+
+    def test_cli_diagnostics_summary_is_count_only(self):
+        case = ocr_case("4821", tile(90, "4821"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.json"
+            path.write_text(json.dumps({"version": 1, "cases": [case]}), encoding="utf-8")
+            output = StringIO()
+            with redirect_stdout(output):
+                exit_code = main(
+                    [
+                        str(path),
+                        "--perception",
+                        "ocr",
+                        "--tile-offsets",
+                        "0",
+                        "--single-view-confidence",
+                        "off",
+                        "--diagnostics",
+                        "--summary-only",
+                    ]
+                )
+
+        self.assertEqual(exit_code, 0)
+        self.assertNotIn("4821", output.getvalue())
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["configuration"]["single_view_confidence"], "off")
+        diagnostics = report["summary"]["diagnostics"]
+        self.assertEqual(diagnostics["outcomes"], {"label_not_accepted": 1})
+        self.assertEqual(diagnostics["not_accepted_label_confidences"], [99])
+        self.assertEqual(diagnostics["wrong_cases"], [])
+
+    def test_cli_rejects_invalid_single_view_confidence(self):
+        for value in ("0", "101", "never"):
+            with self.subTest(value=value), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit):
+                    main(["unused.json", "--single-view-confidence", value])
 
 
 if __name__ == "__main__":

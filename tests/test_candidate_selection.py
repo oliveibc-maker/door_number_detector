@@ -183,6 +183,17 @@ class AgreementSelectorTests(unittest.TestCase):
 
         self.assertEqual(result, Decision(candidate("14", 90, 5), accepted=False))
 
+    def test_disabled_single_view_exception_requires_agreement(self):
+        selector = AgreementSelector(70, single_view_confidence=None)
+
+        self.assertEqual(
+            selector.select([candidate("17", 100)]), Decision(candidate("17", 100), accepted=False)
+        )
+        self.assertEqual(
+            selector.select([candidate("17", 90, -10), candidate("17", 100, 10)]),
+            accepted(candidate("17", 100, 10)),
+        )
+
     def test_invalid_agreement_limits_are_rejected(self):
         with self.assertRaises(ValueError):
             AgreementSelector(70, min_views=0)

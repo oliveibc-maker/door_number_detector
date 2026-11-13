@@ -7,6 +7,7 @@ import math
 import re
 import statistics
 import time
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from door_number_detector.core.perception import LocalHTTPPerception
 
 _LABELLED_CATEGORIES = frozenset({"visible", "registry"})
 _DEFAULT_PLAN = SearchPlan()
+_OFF_AXIS_DEGREES = 30
 
 
 class ReplayCoverageError(ValueError):
@@ -236,6 +238,7 @@ def run_case(
     min_agreeing_views=2,
     single_view_confidence=99,
     view_tolerance_degrees=0,
+    diagnostics=False,
 ):
     case_id = case["id"]
     if not isinstance(case_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", case_id) is None:
@@ -301,7 +304,7 @@ def run_case(
         else None
     )
     covered = not scene.missing
-    return {
+    report = {
         "id": case_id,
         "category": category,
         "covered": covered,
@@ -318,6 +321,105 @@ def run_case(
         "crop_disagreements": result.crop_disagreements,
         "seconds": time.perf_counter() - started,
     }
+    if diagnostics:
+        found = _diagnose(case, label if labelled else None, result, decision, prediction, selector)
+        report["diagnostics"] = found
+        found["outcome"] = _outcome(
+            report, found, label, prediction, (plan or SearchPlan()).near_camera_m
+        )
+    return report
+
+
+def _numbers_read(observations, *, compose):
+    numbers = {item.candidate.number for item in observations if item.candidate is not None}
+    if compose:
+        identifiers = tuple(item.identifier for item in observations)
+        numbers.update(
+            item.number for item in GuidedSearch._selected_candidates(observations, identifiers)
+        )
+    return numbers
+
+
+def _captured_numbers(case):
+    numbers = set()
+    for frame in case["frames"]:
+        records = [frame.get("ocr", [])] + [crop.get("ocr", []) for crop in frame.get("crops", [])]
+        for record in records:
+            observations = GuidedSearch._observations_from_readings(0, _readings(record))
+            numbers |= _numbers_read(observations, compose=True)
+    return numbers
+
+
+def _diagnose(case, label, result, decision, prediction, selector):
+    """Count-only evidence about one case; never includes numbers, text or coordinates."""
+    candidates = list(result.candidates)
+    found: dict[str, object] = {}
+    if label is not None:
+        label_confidences = [item.confidence for item in candidates if item.number == label]
+        found["label_in_capture"] = label in _captured_numbers(case)
+        found["label_in_search"] = bool(label_confidences)
+        found["label_best_confidence"] = max(label_confidences, default=None)
+    if decision is None:
+        return found
+    chosen = decision.candidate.number
+    readings = [item for item in candidates if item.number == chosen]
+    supporting = [
+        item
+        for item in result.evidence
+        if chosen in _numbers_read(item.observations, compose=item.crop_box is not None)
+    ]
+    geometry = []
+    target_latitude = case.get("target_latitude")
+    target_longitude = case.get("target_longitude")
+    if target_latitude is not None and target_longitude is not None:
+        target = CameraPosition(target_latitude, target_longitude, None, False)
+        for item in supporting:
+            bearing = StreetViewFetcher.heading_to_target(
+                item.camera, target_latitude, target_longitude
+            )
+            geometry.append(
+                (
+                    abs(GuidedSearch._heading_offset(item.view.heading, bearing)),
+                    StreetViewFetcher.distance_m(item.camera, target),
+                )
+            )
+    offset, distance = min(geometry) if geometry else (None, None)
+    support = sum(item.confidence >= selector.confidence_threshold for item in readings)
+    found["chosen"] = {
+        "support": support,
+        "max_confidence": max(item.confidence for item in readings),
+        "distinct_cameras": len(
+            {GuidedSearch._view_key(item.camera, item.view)[:-3] for item in supporting}
+        ),
+        "abs_target_offset": None if offset is None else 5 * round(offset / 5),
+        "camera_distance_m": None if distance is None else round(distance),
+    }
+    if prediction is not None:
+        if isinstance(selector, AgreementSelector):
+            found["accept_path"] = "agreement" if support >= selector.min_views else "single_view"
+        else:
+            found["accept_path"] = "threshold"
+    return found
+
+
+def _outcome(report, found, label, prediction, near_camera_m):
+    if not report["covered"] or report["correct"] is None:
+        return None
+    if report["correct"]:
+        return "correct"
+    if report["wrong"]:
+        if re.sub(r"[A-Z]+$", "", prediction) == re.sub(r"[A-Z]+$", "", label):
+            return "suffix"
+        offset = found["chosen"]["abs_target_offset"]
+        distance = found["chosen"]["camera_distance_m"]
+        if offset is not None and offset > _OFF_AXIS_DEGREES and distance > near_camera_m:
+            return "off_axis"
+        return "other"
+    if not found["label_in_capture"]:
+        return "label_not_in_capture"
+    if not found["label_in_search"]:
+        return "label_not_in_search"
+    return "label_not_accepted"
 
 
 def _percentile(values, fraction):
@@ -359,7 +461,7 @@ def _summarize(reports):
         if report["category"] == "registry" and report["correct"] is not None
     ]
     image_attempts = [report["image_attempts"] for report in reports]
-    return {
+    summary = {
         "covered": sum(report["covered"] for report in reports),
         "visible_evaluated": sum(report["category"] == "visible" for report in labelled_reports),
         "registry_evaluated": len(registry_reports),
@@ -378,6 +480,42 @@ def _summarize(reports):
         "billed_image_calls": 0,
         "by_category": categories,
     }
+    diagnosed = [report for report in reports if "diagnostics" in report]
+    if diagnosed:
+        summary["diagnostics"] = _summarize_diagnostics(diagnosed)
+    return summary
+
+
+def _summarize_diagnostics(reports):
+    found = [report["diagnostics"] for report in reports]
+    accept_paths = Counter(
+        f"{'correct' if item['outcome'] == 'correct' else 'wrong'}_{item['accept_path']}"
+        for item in found
+        if "accept_path" in item and item["outcome"] is not None
+    )
+    wrong_kinds = {"suffix", "off_axis", "other"}
+    return {
+        "outcomes": dict(Counter(item["outcome"] for item in found if item["outcome"])),
+        "label_in_capture": sum(item.get("label_in_capture") is True for item in found),
+        "label_in_search": sum(item.get("label_in_search") is True for item in found),
+        "accept_paths": dict(accept_paths),
+        "not_accepted_label_confidences": sorted(
+            item["label_best_confidence"]
+            for item in found
+            if item["outcome"] == "label_not_accepted"
+        ),
+        "wrong_cases": [
+            {
+                "id": report["id"],
+                "kind": report["diagnostics"]["outcome"],
+                "accept_path": report["diagnostics"].get("accept_path"),
+                **report["diagnostics"]["chosen"],
+                "label_in_search": report["diagnostics"]["label_in_search"],
+            }
+            for report in reports
+            if report["diagnostics"]["outcome"] in wrong_kinds
+        ],
+    }
 
 
 def _float_tuple(value):
@@ -390,13 +528,25 @@ def _float_tuple(value):
     return values
 
 
+def _single_view_confidence(value):
+    if value.strip().lower() == "off":
+        return None
+    try:
+        confidence = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected 1 to 100 or off") from exc
+    if not 1 <= confidence <= 100:
+        raise argparse.ArgumentTypeError("expected 1 to 100 or off")
+    return confidence
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--confidence-threshold", type=int, default=99)
     parser.add_argument("--perception", choices=("recorded", "ocr"), default="recorded")
     parser.add_argument("--min-agreeing-views", type=int, default=2)
-    parser.add_argument("--single-view-confidence", type=int, default=99)
+    parser.add_argument("--single-view-confidence", type=_single_view_confidence, default=99)
     parser.add_argument("--near-camera-meters", type=float, default=_DEFAULT_PLAN.near_camera_m)
     parser.add_argument("--tile-offsets", type=_float_tuple, default=_DEFAULT_PLAN.tile_offsets)
     parser.add_argument("--tile-pitches", type=_float_tuple, default=_DEFAULT_PLAN.tile_pitches)
@@ -408,6 +558,7 @@ def main(argv=None):
     parser.add_argument("--allow-image-files", action="store_true")
     parser.add_argument("--pixel-ocr", action="store_true")
     parser.add_argument("--summary-only", action="store_true")
+    parser.add_argument("--diagnostics", action="store_true")
     parser.add_argument("--model-url")
     parser.add_argument("--model")
     parser.add_argument("--max-images", type=int, default=12)
@@ -423,8 +574,6 @@ def main(argv=None):
         parser.error("--model-url cannot be used with --perception ocr")
     if not 1 <= args.min_agreeing_views:
         parser.error("--min-agreeing-views must be positive")
-    if not 1 <= args.single_view_confidence <= 100:
-        parser.error("--single-view-confidence must be between 1 and 100")
     if (
         not math.isfinite(args.view_tolerance_degrees)
         or not 0 <= args.view_tolerance_degrees <= 180
@@ -472,6 +621,7 @@ def main(argv=None):
                 min_agreeing_views=args.min_agreeing_views,
                 single_view_confidence=args.single_view_confidence,
                 view_tolerance_degrees=args.view_tolerance_degrees,
+                diagnostics=args.diagnostics,
             )
             for case in cases
         ]
@@ -488,9 +638,13 @@ def main(argv=None):
     if args.perception == "ocr":
         configuration.update(
             min_agreeing_views=args.min_agreeing_views,
-            single_view_confidence=args.single_view_confidence,
+            single_view_confidence=(
+                "off" if args.single_view_confidence is None else args.single_view_confidence
+            ),
             search_plan=asdict(plan),
         )
+    if args.diagnostics:
+        configuration["diagnostics"] = True
     output = {"configuration": configuration, "summary": _summarize(reports)}
     if not args.summary_only:
         output["cases"] = reports

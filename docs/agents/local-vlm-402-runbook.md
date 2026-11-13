@@ -250,8 +250,13 @@ covered 16/17.
    comparison: the 17 rows were also used for tuning, the sweep ran live while
    guided ran as a replay, and the sweep's threshold for that pilot was not
    recorded.
-7. **Detector time is not measured yet.** Replay times exclude OCR, so pass
-   criterion 4 (p95 ≤ 120 s per address on 402) is still unmeasured.
+7. **Detector time without network is small.** Step N1 replayed wide offsets
+   with live PaddleOCR on the stored images (`--pixel-ocr`). It reproduced the
+   recorded result exactly (4 correct, 1 wrong, 155 image attempts), so the
+   recorded OCR is trustworthy for tuning. Median OCR and search time was
+   2.5 s per address on 402. Street View fetch latency is not included, so
+   criterion 4 (p95 ≤ 120 s) still needs a live check, but OCR is not the
+   bottleneck.
 
 Decision: don't freeze settings, don't change defaults, and don't run the U5
 holdout. Next steps are in the "Status after U4 round 1" section of

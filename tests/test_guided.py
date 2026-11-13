@@ -898,6 +898,8 @@ class GuidedConfigTests(unittest.TestCase):
             self.assertEqual(config.guided_perception, "vlm")
             self.assertEqual(config.guided_min_agreeing_views, 3)
             self.assertEqual(config.guided_single_view_confidence, 98)
+        with self._config(GUIDED_SINGLE_VIEW_CONFIDENCE="off") as config:
+            self.assertIsNone(config.guided_single_view_confidence)
 
     def test_guided_perception_and_single_view_threshold_are_validated(self):
         with self._config(GUIDED_PERCEPTION="remote") as config:

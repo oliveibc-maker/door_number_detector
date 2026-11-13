@@ -406,6 +406,9 @@ cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core
 Expect the same correct/wrong counts as the recorded run (4/1). `median_seconds`
 gives the OCR cost per address.
 
+Done 2026-11-13: the result matched exactly (4 correct, 1 wrong, 155 images), with
+a median of 2.5 s per address.
+
 ### Task 7 — Per-case replay diagnostics
 
 Add `--diagnostics` to `core/replay.py`. It must never print numbers, OCR text,

@@ -119,18 +119,18 @@ class AgreementSelector(CandidateSelector):
         confidence_threshold: int,
         *,
         min_views: int = 2,
-        single_view_confidence: int = 99,
+        single_view_confidence: int | None = 99,
         logger: logging.Logger | None = None,
     ):
         super().__init__(confidence_threshold, logger)
         if isinstance(min_views, bool) or not isinstance(min_views, int) or min_views <= 0:
             raise ValueError("min_views must be a positive integer")
-        if (
+        if single_view_confidence is not None and (
             isinstance(single_view_confidence, bool)
             or not isinstance(single_view_confidence, int)
             or not 1 <= single_view_confidence <= 100
         ):
-            raise ValueError("single_view_confidence must be in [1, 100]")
+            raise ValueError("single_view_confidence must be in [1, 100] or None")
         self.min_views = min_views
         self.single_view_confidence = single_view_confidence
 
@@ -158,7 +158,8 @@ class AgreementSelector(CandidateSelector):
         accepted = self._qualifies(chosen) and (
             support >= self.min_views
             or (
-                chosen.confidence >= self.single_view_confidence
+                self.single_view_confidence is not None
+                and chosen.confidence >= self.single_view_confidence
                 and self._suspicion(chosen.number) is Suspicion.CLEAN
             )
         )

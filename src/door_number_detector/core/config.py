@@ -198,9 +198,11 @@ class Config:
 
     @property
     def guided_single_view_confidence(self):
+        if os.getenv("GUIDED_SINGLE_VIEW_CONFIDENCE", "").strip().lower() == "off":
+            return None
         value = _positive_int("GUIDED_SINGLE_VIEW_CONFIDENCE", 99)
         if value > 100:
-            raise ValueError("GUIDED_SINGLE_VIEW_CONFIDENCE must be between 1 and 100.")
+            raise ValueError("GUIDED_SINGLE_VIEW_CONFIDENCE must be between 1 and 100, or off.")
         return value
 
     @property
