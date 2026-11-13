@@ -6,6 +6,8 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+from PIL import Image
+
 from door_number_detector.core.candidate_selection import Candidate, CandidateSelector
 from door_number_detector.core.google_street_view import CameraPosition, StreetViewFetcher
 from door_number_detector.core.guided import (
@@ -20,8 +22,90 @@ from door_number_detector.core.guided import (
 )
 from door_number_detector.core.parsing import parse_ocr_text
 from door_number_detector.core.perception import VisualPerception
+from door_number_detector.core.regions import propose_regions
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SearchPlan:
+    tile_fov: int = 30
+    tile_offsets: tuple[float, ...] = (0, -25, 25, -50, 50)
+    tile_pitches: tuple[float, ...] = (0,)
+    near_camera_m: float = 5.0
+    max_regions_per_view: int = 3
+    zoom_source_min_fov: int = 20
+
+    def __post_init__(self) -> None:
+        if isinstance(self.tile_fov, bool) or not isinstance(self.tile_fov, int):
+            raise ValueError("tile_fov must be an integer")
+        if not 10 <= self.tile_fov <= 120:
+            raise ValueError("tile_fov must be in [10, 120]")
+        if not self.tile_offsets or any(not math.isfinite(value) for value in self.tile_offsets):
+            raise ValueError("tile_offsets must be non-empty and finite")
+        if not self.tile_pitches or any(
+            not math.isfinite(value) or not -90 <= value <= 90 for value in self.tile_pitches
+        ):
+            raise ValueError("tile_pitches must be non-empty and within [-90, 90]")
+        if not math.isfinite(self.near_camera_m) or self.near_camera_m <= 0:
+            raise ValueError("near_camera_m must be positive and finite")
+        if (
+            isinstance(self.max_regions_per_view, bool)
+            or not isinstance(self.max_regions_per_view, int)
+            or self.max_regions_per_view <= 0
+        ):
+            raise ValueError("max_regions_per_view must be a positive integer")
+        if (
+            isinstance(self.zoom_source_min_fov, bool)
+            or not isinstance(self.zoom_source_min_fov, int)
+            or not 10 <= self.zoom_source_min_fov <= 120
+        ):
+            raise ValueError("zoom_source_min_fov must be in [10, 120]")
+
+
+def initial_views(
+    camera: CameraPosition, target: CameraPosition, plan: SearchPlan
+) -> list[GuidedView]:
+    distance = StreetViewFetcher.distance_m(camera, target)
+    target_heading = StreetViewFetcher.heading_to_target(camera, target.latitude, target.longitude)
+    if distance > plan.near_camera_m:
+        bases = [target_heading]
+    elif camera.road_heading is not None:
+        bases = [(camera.road_heading + 90) % 360, (camera.road_heading - 90) % 360]
+    else:
+        bases = [target_heading, (target_heading + 180) % 360]
+    return [
+        GuidedView((base + offset) % 360, pitch, plan.tile_fov)
+        for pitch in plan.tile_pitches
+        for offset in plan.tile_offsets
+        for base in bases
+    ]
+
+
+def crop_pixel_box(region, image: Image.Image) -> tuple[int, int, int, int]:
+    left, top, width, height = _normalized_box(region)
+    return (
+        max(0, math.floor((left - width * 0.1) * image.width)),
+        max(0, math.floor((top - height * 0.1) * image.height)),
+        min(image.width, math.ceil((left + width * 1.1) * image.width)),
+        min(image.height, math.ceil((top + height * 1.1) * image.height)),
+    )
+
+
+def zoom_view(view: GuidedView, image: Image.Image, region) -> GuidedView:
+    left, top, width, height = _normalized_box(region)
+    zoom_fov = math.ceil(
+        math.degrees(2 * math.atan(math.tan(math.radians(view.fov / 2)) * max(width, height) * 1.5))
+    )
+    return GuidedSearch._region_view(
+        view,
+        image,
+        GuidedAction(
+            "inspect_region",
+            box=(left, top, width, height),
+            fov=max(10, min(view.fov - 1, zoom_fov)),
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -46,16 +130,18 @@ class ControlledSearch(GuidedSearch):
         self,
         street_view,
         ocr_service,
-        perception: VisualPerception,
+        perception: VisualPerception | None,
         candidate_selector: CandidateSelector,
         *,
         limits: SearchLimits | None = None,
+        plan: SearchPlan | None = None,
     ):
         self.street_view = street_view
         self.ocr_service = ocr_service
         self.perception = perception
         self.candidate_selector = candidate_selector
         self.limits = limits or SearchLimits()
+        self.plan = plan or SearchPlan()
 
     def run(
         self,
@@ -81,13 +167,16 @@ class ControlledSearch(GuidedSearch):
             if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
                 raise ValueError("invalid target coordinates")
             target = CameraPosition(latitude, longitude, None, False)
-        queue = deque([(camera, GuidedView(heading, pitch, 90))])
-        if initial_alternative_heading is not None:
-            alternative = _number(initial_alternative_heading, "alternative_heading") % 360
-            queue.append((camera, GuidedView(alternative, pitch, 90)))
+        if self.perception is None:
+            queue = deque((camera, view) for view in initial_views(camera, target, self.plan))
         else:
-            for offset in (-30, 30, -90, 90, 180):
-                queue.append((camera, GuidedView((heading + offset) % 360, pitch, 60)))
+            queue = deque([(camera, GuidedView(heading, pitch, 90))])
+            if initial_alternative_heading is not None:
+                alternative = _number(initial_alternative_heading, "alternative_heading") % 360
+                queue.append((camera, GuidedView(alternative, pitch, 90)))
+            else:
+                for offset in (-30, 30, -90, 90, 180):
+                    queue.append((camera, GuidedView((heading + offset) % 360, pitch, 60)))
         current_camera = camera
         visited = {self._view_key(camera, GuidedView(0, 0, 90))[:-3]}
         tried = set()
@@ -175,9 +264,14 @@ class ControlledSearch(GuidedSearch):
                     continue
                 panorama_moves += 1
                 visited.add(camera_key)
-                for offset in (30, -30):
+                offsets = (25, -25) if self.perception is None else (30, -30)
+                fallback_fov = self.plan.tile_fov if self.perception is None else 60
+                for offset in offsets:
                     queue.appendleft(
-                        (next_camera, GuidedView((view.heading + offset) % 360, pitch, 60))
+                        (
+                            next_camera,
+                            GuidedView((view.heading + offset) % 360, pitch, fallback_fov),
+                        )
                     )
             current_camera = next_camera
             tried.add(key)
@@ -241,7 +335,8 @@ class ControlledSearch(GuidedSearch):
                     neighbor_heading = StreetViewFetcher.heading_to_target(
                         neighbor.camera, target.latitude, target.longitude
                     )
-                    neighbor_view = GuidedView(neighbor_heading, pitch, 90)
+                    neighbor_fov = self.plan.tile_fov if self.perception is None else 90
+                    neighbor_view = GuidedView(neighbor_heading, pitch, neighbor_fov)
                     neighbor_key = self._view_key(neighbor.camera, neighbor_view)[:-3]
                     if (
                         neighbor.camera.pano_id is not None
@@ -252,37 +347,39 @@ class ControlledSearch(GuidedSearch):
                         neighbor_views.append((neighbor.camera, neighbor_view))
 
             zooms = []
-            if view.fov >= 60:
-                if model_calls >= self.limits.max_model_calls:
-                    return finish("model_budget_exhausted")
-                model_calls += 1
-                model_started = time.perf_counter()
-                try:
-                    regions = self.perception.locate_regions(image, cancel_event=cancel_event)
-                    if not isinstance(regions, (tuple, list)) or len(regions) > 3:
-                        raise ValueError("invalid region count")
-                    regions = tuple(_normalized_box(region) for region in regions)
-                except ValueError:
-                    return finish("invalid_action")
-                except Exception:
-                    return finish("planner_error")
-                if cancelled():
-                    return finish("cancelled")
-                logger.info(
-                    "Guided localization: image=%s regions=%s model_seconds=%.2f",
-                    image_calls,
-                    len(regions),
-                    time.perf_counter() - model_started,
-                )
+            minimum_source_fov = self.plan.zoom_source_min_fov if self.perception is None else 60
+            if view.fov >= minimum_source_fov:
+                if self.perception is None:
+                    regions = propose_regions(observations, limit=self.plan.max_regions_per_view)
+                    logger.info(
+                        "Guided localization: image=%s regions=%s", image_calls, len(regions)
+                    )
+                else:
+                    if model_calls >= self.limits.max_model_calls:
+                        return finish("model_budget_exhausted")
+                    model_calls += 1
+                    model_started = time.perf_counter()
+                    try:
+                        regions = self.perception.locate_regions(image, cancel_event=cancel_event)
+                        if not isinstance(regions, (tuple, list)) or len(regions) > 3:
+                            raise ValueError("invalid region count")
+                        regions = tuple(_normalized_box(region) for region in regions)
+                    except ValueError:
+                        return finish("invalid_action")
+                    except Exception:
+                        return finish("planner_error")
+                    if cancelled():
+                        return finish("cancelled")
+                    logger.info(
+                        "Guided localization: image=%s regions=%s model_seconds=%.2f",
+                        image_calls,
+                        len(regions),
+                        time.perf_counter() - model_started,
+                    )
                 crop_keys = set()
                 for region in regions:
                     left, top, width, height = region
-                    pixel_box = (
-                        max(0, math.floor((left - width * 0.1) * image.width)),
-                        max(0, math.floor((top - height * 0.1) * image.height)),
-                        min(image.width, math.ceil((left + width * 1.1) * image.width)),
-                        min(image.height, math.ceil((top + height * 1.1) * image.height)),
-                    )
+                    pixel_box = crop_pixel_box(region, image)
                     if pixel_box in crop_keys:
                         continue
                     crop_keys.add(pixel_box)
@@ -314,59 +411,44 @@ class ControlledSearch(GuidedSearch):
                         return finish("cancelled")
                     if accepted():
                         return finish("candidate_found")
-                    if model_calls >= self.limits.max_model_calls:
-                        return finish("model_budget_exhausted")
-                    model_calls += 1
-                    try:
-                        text = self.perception.read_crop(crop, cancel_event=cancel_event)
-                        if text is not None and (not isinstance(text, str) or len(text) > 32):
-                            raise ValueError("invalid transcription")
-                    except ValueError:
-                        return finish("invalid_action")
-                    except Exception:
-                        return finish("planner_error")
-                    evidence[-1] = SearchEvidence(
-                        image_calls, current_camera, view, crop_observations, crop_box, text
-                    )
-                    if cancelled():
-                        return finish("cancelled")
-                    if text is not None:
-                        numbers = set(parse_ocr_text(text))
-                        crop_numbers = {
-                            item.number
-                            for item in self._selected_candidates(
-                                crop_observations,
-                                tuple(item.identifier for item in crop_observations),
-                            )
-                        }
-                        if len(numbers) == 1 and numbers.issubset(crop_numbers):
-                            crop_agreements += 1
-                        else:
-                            crop_disagreements += 1
-                    logger.info(
-                        "Guided crop read: image=%s readable=%s agreements=%s disagreements=%s",
-                        image_calls,
-                        text is not None,
-                        crop_agreements,
-                        crop_disagreements,
-                    )
-                    zoom_fov = math.ceil(
-                        math.degrees(
-                            2
-                            * math.atan(
-                                math.tan(math.radians(view.fov / 2)) * max(width, height) * 1.5
-                            )
+                    if self.perception is not None:
+                        if model_calls >= self.limits.max_model_calls:
+                            return finish("model_budget_exhausted")
+                        model_calls += 1
+                        try:
+                            text = self.perception.read_crop(crop, cancel_event=cancel_event)
+                            if text is not None and (not isinstance(text, str) or len(text) > 32):
+                                raise ValueError("invalid transcription")
+                        except ValueError:
+                            return finish("invalid_action")
+                        except Exception:
+                            return finish("planner_error")
+                        evidence[-1] = SearchEvidence(
+                            image_calls, current_camera, view, crop_observations, crop_box, text
                         )
-                    )
-                    zoom = self._region_view(
-                        view,
-                        image,
-                        GuidedAction(
-                            "inspect_region",
-                            box=region,
-                            fov=max(10, min(view.fov - 1, zoom_fov)),
-                        ),
-                    )
+                        if cancelled():
+                            return finish("cancelled")
+                        if text is not None:
+                            numbers = set(parse_ocr_text(text))
+                            crop_numbers = {
+                                item.number
+                                for item in self._selected_candidates(
+                                    crop_observations,
+                                    tuple(item.identifier for item in crop_observations),
+                                )
+                            }
+                            if len(numbers) == 1 and numbers.issubset(crop_numbers):
+                                crop_agreements += 1
+                            else:
+                                crop_disagreements += 1
+                        logger.info(
+                            "Guided crop read: image=%s readable=%s agreements=%s disagreements=%s",
+                            image_calls,
+                            text is not None,
+                            crop_agreements,
+                            crop_disagreements,
+                        )
+                    zoom = zoom_view(view, image, region)
                     zooms.append((current_camera, zoom))
             queue.extendleft(reversed(zooms))
             queue.extend(neighbor_views)

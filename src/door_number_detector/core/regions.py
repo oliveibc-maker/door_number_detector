@@ -1,7 +1,6 @@
 """OCR-driven region proposals for targeted Street View zooms."""
 
 import math
-import re
 from collections.abc import Sequence
 
 from door_number_detector.core.guided import OCRObservation
