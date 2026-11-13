@@ -6,8 +6,9 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+from door_number_detector.core.controlled import SearchPlan
 from door_number_detector.core.guided import SearchLimits
-from door_number_detector.core.replay import main, run_case
+from door_number_detector.core.replay import _summarize, main, run_case
 
 
 def fixture():
@@ -112,6 +113,120 @@ class ReplayTests(unittest.TestCase):
         report = run_case(case)
         self.assertIsNone(report["correct"])
         self.assertIsNone(report["wrong"])
+
+    def test_registry_category_is_scored_separately_from_manual_visible(self):
+        case = fixture()
+        case["category"] = "registry"
+
+        report = run_case(case)
+
+        self.assertTrue(report["correct"])
+        self.assertEqual(report["category"], "registry")
+
+    def test_ocr_perception_replays_recorded_tile_observations(self):
+        case = fixture()
+        case["category"] = "registry"
+        case["target_latitude"] = 0
+        case["target_longitude"] = 0.001
+        case["frames"][0].update({"fov": 30, "heading": 90})
+
+        report = run_case(
+            case,
+            perception_mode="ocr",
+            plan=SearchPlan(tile_offsets=(0,), tile_pitches=(0,)),
+            threshold=99,
+        )
+
+        self.assertTrue(report["covered"])
+        self.assertTrue(report["correct"])
+        self.assertEqual(report["model_attempts"], 0)
+        self.assertEqual(report["billed_image_calls"], 0)
+
+    def test_view_tolerance_finds_nearby_frame_and_zero_tolerance_does_not(self):
+        case = fixture()
+        case["frames"][0]["heading"] = 91
+
+        exact = run_case(case)
+        tolerant = run_case(case, view_tolerance_degrees=1)
+
+        self.assertFalse(exact["covered"])
+        self.assertTrue(tolerant["covered"])
+
+    def test_summary_only_omits_case_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.json"
+            path.write_text(json.dumps({"version": 1, "cases": [fixture()]}), encoding="utf-8")
+            output = StringIO()
+            with redirect_stdout(output):
+                exit_code = main([str(path), "--summary-only"])
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(set(report), {"configuration", "summary"})
+        self.assertIn("by_category", report["summary"])
+
+    def test_cli_records_ocr_tuning_configuration(self):
+        case = fixture()
+        case["category"] = "registry"
+        case["target_latitude"] = 0
+        case["target_longitude"] = 0.001
+        case["frames"][0]["fov"] = 30
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.json"
+            path.write_text(json.dumps({"version": 1, "cases": [case]}), encoding="utf-8")
+            output = StringIO()
+            with redirect_stdout(output):
+                exit_code = main(
+                    [
+                        str(path),
+                        "--perception",
+                        "ocr",
+                        "--tile-offsets",
+                        "0",
+                        "--tile-pitches",
+                        "0",
+                        "--tile-fov",
+                        "30",
+                        "--max-images",
+                        "1",
+                        "--summary-only",
+                    ]
+                )
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(report["configuration"]["perception"], "ocr")
+        self.assertEqual(report["configuration"]["search_plan"]["tile_offsets"], [0.0])
+
+    def test_uncovered_labelled_cases_do_not_dilute_wrong_share(self):
+        reports = [
+            {
+                "category": "visible",
+                "covered": False,
+                "accepted": True,
+                "correct": None,
+                "wrong": None,
+                "negative_accepted": False,
+                "image_attempts": 1,
+                "seconds": 1.0,
+            },
+            {
+                "category": "visible",
+                "covered": True,
+                "accepted": True,
+                "correct": False,
+                "wrong": True,
+                "negative_accepted": False,
+                "image_attempts": 2,
+                "seconds": 2.0,
+            },
+        ]
+
+        summary = _summarize(reports)
+
+        self.assertEqual(summary["by_category"]["visible"]["accepted"], 1)
+        self.assertEqual(summary["by_category"]["visible"]["wrong_share_of_accepted"], 1.0)
+        self.assertEqual(summary["by_category"]["visible"]["abstained"], 0)
 
     def test_images_are_not_loaded_without_explicit_permission(self):
         case = fixture()

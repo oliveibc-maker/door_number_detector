@@ -12,8 +12,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from door_number_detector.core.candidate_selection import CandidateSelector
-from door_number_detector.core.controlled import ControlledSearch
+from door_number_detector.core.candidate_selection import AgreementSelector, CandidateSelector
+from door_number_detector.core.controlled import ControlledSearch, SearchPlan
 from door_number_detector.core.google_street_view import (
     CameraPosition,
     PanoramaNeighbor,
@@ -57,7 +57,15 @@ def _camera(record):
         raise ValueError("invalid replay camera")
     if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
         raise ValueError("invalid replay camera")
-    return CameraPosition(latitude, longitude, None, False, record.get("pano_id"))
+    road_heading = record.get("road_heading")
+    if road_heading is not None and (
+        isinstance(road_heading, bool)
+        or not isinstance(road_heading, (int, float))
+        or not math.isfinite(road_heading)
+        or not 0 <= road_heading < 360
+    ):
+        raise ValueError("invalid replay road heading")
+    return CameraPosition(latitude, longitude, road_heading, False, record.get("pano_id"))
 
 
 def _fingerprint(image):
@@ -65,7 +73,17 @@ def _fingerprint(image):
 
 
 class ReplayScene:
-    def __init__(self, case, *, base_dir: Path, allow_image_files=False):
+    def __init__(
+        self,
+        case,
+        *,
+        base_dir: Path,
+        allow_image_files=False,
+        view_tolerance_degrees=0,
+    ):
+        if not math.isfinite(view_tolerance_degrees) or not 0 <= view_tolerance_degrees <= 180:
+            raise ValueError("view tolerance must be in [0, 180]")
+        self.view_tolerance_degrees = view_tolerance_degrees
         self.camera = _camera(case["camera"])
         self.frames = {}
         self.images: dict[tuple[object, ...], Image.Image] = {}
@@ -138,6 +156,21 @@ class ReplayScene:
         self.image_calls += 1
         key = GuidedSearch._view_key(camera, GuidedView(heading, pitch, fov))
         image = self.images.get(key)
+        if image is None and self.view_tolerance_degrees > 0:
+            camera_key = key[:-3]
+            candidates = []
+            for stored_key, stored_image in self.images.items():
+                if stored_key[:-3] != camera_key or stored_key[-1] != fov:
+                    continue
+                heading_delta = abs((stored_key[-3] - heading + 180) % 360 - 180)
+                pitch_delta = abs(stored_key[-2] - pitch)
+                if (
+                    heading_delta <= self.view_tolerance_degrees
+                    and pitch_delta <= self.view_tolerance_degrees
+                ):
+                    candidates.append((heading_delta + pitch_delta, stored_key, stored_image))
+            if candidates:
+                image = min(candidates, key=lambda item: (item[0], item[1]))[2]
         if image is None:
             return self._missing("view")
         return image.copy()
@@ -195,27 +228,61 @@ def run_case(
     allow_image_files=False,
     ocr=None,
     perception=None,
+    perception_mode="recorded",
+    plan=None,
+    min_agreeing_views=2,
+    single_view_confidence=99,
+    view_tolerance_degrees=0,
 ):
     case_id = case["id"]
     if not isinstance(case_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", case_id) is None:
         raise ValueError("replay IDs must be sanitized identifiers")
     category = case["category"]
-    if category not in {"visible", "uncertain", "no_number_visible", "no_building"}:
+    if category not in {"visible", "registry", "uncertain", "no_number_visible", "no_building"}:
         raise ValueError("invalid replay category")
+    if perception_mode not in {"recorded", "ocr"}:
+        raise ValueError("invalid replay perception mode")
     label = case.get("label")
-    if category == "visible" and (not isinstance(label, str) or not label.strip()):
+    labelled = category in {"visible", "registry"}
+    if labelled and (not isinstance(label, str) or not label.strip()):
         raise ValueError("visible cases require a manual label")
-    if category == "visible":
+    if labelled:
         labels = parse_ocr_text(label)
         if len(labels) != 1:
             raise ValueError("visible cases require one unambiguous manual label")
         label = labels[0]
-    scene = ReplayScene(case, base_dir=base_dir, allow_image_files=allow_image_files)
-    selector = CandidateSelector(threshold)
+    scene = ReplayScene(
+        case,
+        base_dir=base_dir,
+        allow_image_files=allow_image_files,
+        view_tolerance_degrees=view_tolerance_degrees,
+    )
+    selector: CandidateSelector
+    if perception_mode == "ocr":
+        selector = AgreementSelector(
+            threshold,
+            min_views=min_agreeing_views,
+            single_view_confidence=single_view_confidence,
+        )
+        search = ControlledSearch(
+            scene,
+            ocr if ocr is not None else scene,
+            None,
+            selector,
+            limits=limits or SearchLimits(),
+            plan=plan or SearchPlan(),
+        )
+    else:
+        selector = CandidateSelector(threshold)
+        search = ControlledSearch(
+            scene,
+            ocr if ocr is not None else scene,
+            perception if perception is not None else scene,
+            selector,
+            limits=limits or SearchLimits(),
+        )
     started = time.perf_counter()
-    result = ControlledSearch(
-        scene, ocr or scene, perception or scene, selector, limits=limits or SearchLimits()
-    ).run(
+    result = search.run(
         scene.camera,
         initial_heading=case["heading"],
         initial_pitch=case.get("pitch", 0),
@@ -237,10 +304,8 @@ def run_case(
         "covered": covered,
         "missing_operations": sorted(set(scene.missing)),
         "stop_reason": result.stop_reason,
-        "correct": prediction == label if covered and category == "visible" else None,
-        "wrong": (prediction is not None and prediction != label)
-        if covered and category == "visible"
-        else None,
+        "correct": prediction == label if covered and labelled else None,
+        "wrong": (prediction is not None and prediction != label) if covered and labelled else None,
         "accepted": prediction is not None,
         "negative_accepted": covered and category == "no_building" and prediction is not None,
         "image_attempts": result.image_calls,
@@ -252,12 +317,92 @@ def run_case(
     }
 
 
+def _percentile(values, fraction):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(fraction * len(ordered)) - 1)]
+
+
+def _summarize(reports):
+    categories = {}
+    for category in sorted({report["category"] for report in reports}):
+        group = [report for report in reports if report["category"] == category]
+        labelled = category in {"visible", "registry"}
+        scored = [report for report in group if report["correct"] is not None]
+        scored_reports = scored if labelled else group
+        accepted = sum(report["accepted"] for report in scored_reports)
+        wrong = sum(report["wrong"] is True for report in scored)
+        correct = sum(report["correct"] is True for report in scored)
+        image_attempts = [report["image_attempts"] for report in group]
+        categories[category] = {
+            "cases": len(group),
+            "covered": sum(report["covered"] for report in group),
+            "correct": correct if labelled else None,
+            "wrong": wrong if labelled else None,
+            "accepted": accepted,
+            "abstained": sum(not report["accepted"] for report in group if report["covered"]),
+            "wrong_share_of_accepted": wrong / accepted if labelled and accepted else None,
+            "negative_accepted": sum(report["negative_accepted"] for report in group),
+            "images_p50": statistics.median(image_attempts),
+            "images_p90": _percentile(image_attempts, 0.9),
+        }
+    labelled_reports = [report for report in reports if report["correct"] is not None]
+    accepted_labelled = sum(report["accepted"] for report in labelled_reports)
+    wrong_labelled = sum(report["wrong"] is True for report in labelled_reports)
+    registry_reports = [
+        report
+        for report in reports
+        if report["category"] == "registry" and report["correct"] is not None
+    ]
+    image_attempts = [report["image_attempts"] for report in reports]
+    return {
+        "covered": sum(report["covered"] for report in reports),
+        "visible_evaluated": sum(report["category"] == "visible" for report in labelled_reports),
+        "registry_evaluated": len(registry_reports),
+        "registry_correct": sum(report["correct"] is True for report in registry_reports),
+        "correct": sum(report["correct"] is True for report in labelled_reports),
+        "wrong": wrong_labelled,
+        "wrong_share_of_accepted": (
+            wrong_labelled / accepted_labelled if accepted_labelled else None
+        ),
+        "negative_accepted": sum(report["negative_accepted"] for report in reports),
+        "abstained": sum(not report["accepted"] for report in reports if report["covered"]),
+        "median_seconds": statistics.median(report["seconds"] for report in reports),
+        "images_p50": statistics.median(image_attempts),
+        "images_p90": _percentile(image_attempts, 0.9),
+        "image_attempts": sum(image_attempts),
+        "billed_image_calls": 0,
+        "by_category": categories,
+    }
+
+
+def _float_tuple(value):
+    try:
+        values = tuple(float(part.strip()) for part in value.split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a comma-separated list of numbers") from exc
+    if not values or any(not math.isfinite(item) for item in values):
+        raise argparse.ArgumentTypeError("expected one or more finite numbers")
+    return values
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--confidence-threshold", type=int, default=99)
+    parser.add_argument("--perception", choices=("recorded", "ocr"), default="recorded")
+    parser.add_argument("--min-agreeing-views", type=int, default=2)
+    parser.add_argument("--single-view-confidence", type=int, default=99)
+    parser.add_argument("--near-camera-meters", type=float, default=5.0)
+    parser.add_argument("--tile-offsets", type=_float_tuple, default=(0, -25, 25, -50, 50))
+    parser.add_argument("--tile-pitches", type=_float_tuple, default=(0,))
+    parser.add_argument("--tile-fov", type=int, default=30)
+    parser.add_argument("--max-regions-per-view", type=int, default=3)
+    parser.add_argument("--view-tolerance-degrees", type=float, default=0)
     parser.add_argument("--allow-image-files", action="store_true")
     parser.add_argument("--pixel-ocr", action="store_true")
+    parser.add_argument("--summary-only", action="store_true")
     parser.add_argument("--model-url")
     parser.add_argument("--model")
     parser.add_argument("--max-images", type=int, default=12)
@@ -269,6 +414,17 @@ def main(argv=None):
         parser.error("confidence threshold must be between 0 and 100")
     if bool(args.model_url) != bool(args.model):
         parser.error("set both --model-url and --model")
+    if args.perception == "ocr" and args.model_url:
+        parser.error("--model-url cannot be used with --perception ocr")
+    if not 1 <= args.min_agreeing_views:
+        parser.error("--min-agreeing-views must be positive")
+    if not 1 <= args.single_view_confidence <= 100:
+        parser.error("--single-view-confidence must be between 1 and 100")
+    if (
+        not math.isfinite(args.view_tolerance_degrees)
+        or not 0 <= args.view_tolerance_degrees <= 180
+    ):
+        parser.error("--view-tolerance-degrees must be in [0, 180]")
     try:
         limits = SearchLimits(
             args.max_images,
@@ -276,14 +432,22 @@ def main(argv=None):
             args.max_panorama_moves,
             args.max_metadata_discoveries,
         )
+        plan = SearchPlan(
+            tile_fov=args.tile_fov,
+            tile_offsets=args.tile_offsets,
+            tile_pitches=args.tile_pitches,
+            near_camera_m=args.near_camera_meters,
+            max_regions_per_view=args.max_regions_per_view,
+        )
     except ValueError as exc:
         parser.error(str(exc))
     if args.manifest.stat().st_size > 8 * 1024 * 1024:
         parser.error("manifest exceeds 8 MiB")
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    if manifest.get("version") != 1 or not 1 <= len(manifest["cases"]) <= 1000:
+    cases = manifest.get("cases")
+    if manifest.get("version") != 1 or not isinstance(cases, list) or not 1 <= len(cases) <= 1000:
         parser.error("expected version 1 and 1 to 1000 cases")
-    identifiers = [case["id"] for case in manifest["cases"]]
+    identifiers = [case["id"] for case in cases]
     if len(set(identifiers)) != len(identifiers):
         parser.error("duplicate case identifiers")
     perception = LocalHTTPPerception(args.model_url, args.model) if args.model_url else None
@@ -298,40 +462,31 @@ def main(argv=None):
                 allow_image_files=args.allow_image_files,
                 ocr=ocr,
                 perception=perception,
+                perception_mode=args.perception,
+                plan=plan,
+                min_agreeing_views=args.min_agreeing_views,
+                single_view_confidence=args.single_view_confidence,
+                view_tolerance_degrees=args.view_tolerance_degrees,
             )
-            for case in manifest["cases"]
+            for case in cases
         ]
     finally:
         if perception is not None:
             perception.close()
-    comparable = [report for report in reports if report["correct"] is not None]
-    print(
-        json.dumps(
-            {
-                "configuration": {
-                    "confidence_threshold": args.confidence_threshold,
-                    "limits": asdict(limits),
-                    "pixel_ocr": args.pixel_ocr,
-                    "perception": args.model or "recorded",
-                },
-                "cases": reports,
-                "summary": {
-                    "covered": sum(report["covered"] for report in reports),
-                    "visible_evaluated": len(comparable),
-                    "correct": sum(report["correct"] for report in comparable),
-                    "wrong": sum(report["wrong"] for report in comparable),
-                    "negative_accepted": sum(report["negative_accepted"] for report in reports),
-                    "abstained": sum(
-                        not report["accepted"] for report in reports if report["covered"]
-                    ),
-                    "median_seconds": statistics.median(report["seconds"] for report in reports),
-                    "image_attempts": sum(report["image_attempts"] for report in reports),
-                    "billed_image_calls": 0,
-                },
-            },
-            indent=2,
-        )
-    )
+    configuration = {
+        "confidence_threshold": args.confidence_threshold,
+        "limits": asdict(limits),
+        "perception": args.model or args.perception,
+        "pixel_ocr": args.pixel_ocr,
+        "min_agreeing_views": args.min_agreeing_views,
+        "single_view_confidence": args.single_view_confidence,
+        "search_plan": asdict(plan),
+        "view_tolerance_degrees": args.view_tolerance_degrees,
+    }
+    output = {"configuration": configuration, "summary": _summarize(reports)}
+    if not args.summary_only:
+        output["cases"] = reports
+    print(json.dumps(output, indent=2))
     return 0 if all(report["covered"] for report in reports) else 2
 
 

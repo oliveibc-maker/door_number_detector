@@ -8,8 +8,10 @@ import pandas as pd
 from PIL import Image
 
 from door_number_detector.core import capture
+from door_number_detector.core.controlled import SearchPlan
 from door_number_detector.core.google_street_view import CameraPosition
 from door_number_detector.core.ocr import OCRReading
+from door_number_detector.core.replay import run_case
 
 
 class FakeStreetView:
@@ -160,6 +162,14 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(case["category"], "visible")
         self.assertEqual(case["frames"][0]["ocr"][0]["text"], "12")
         self.assertTrue((output / case["frames"][0]["image"]).is_file())
+        replay = run_case(
+            case,
+            base_dir=output,
+            allow_image_files=True,
+            perception_mode="ocr",
+            plan=SearchPlan(tile_offsets=(0,), tile_pitches=(0,)),
+        )
+        self.assertTrue(replay["covered"])
 
 
 if __name__ == "__main__":

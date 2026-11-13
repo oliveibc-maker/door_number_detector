@@ -6,7 +6,6 @@ import math
 from pathlib import Path
 
 import pandas as pd
-from PIL import Image
 
 from door_number_detector.core.config import Config
 from door_number_detector.core.controlled import (
@@ -225,8 +224,8 @@ def capture_evaluation_set(
         if case_id in existing_ids:
             skipped += 1
             continue
-        latitude = float(row["LATITUDE"])
-        longitude = float(row["LONGITUDE"])
+        latitude = float(str(row["LATITUDE"]))
+        longitude = float(str(row["LONGITUDE"]))
         target = CameraPosition(latitude, longitude, None, False)
         try:
             camera = street_view.resolve_camera(latitude, longitude)
@@ -234,9 +233,7 @@ def capture_evaluation_set(
             no_imagery += 1
             continue
         heading = StreetViewFetcher.heading_to_target(camera, latitude, longitude)
-        capture = _CaseCapture(
-            street_view, ocr_service, root, case_id, max_images_per_address
-        )
+        capture = _CaseCapture(street_view, ocr_service, root, case_id, max_images_per_address)
         main_plan = SearchPlan(
             tile_offsets=(0, -25, 25, -50, 50, -75, 75),
             tile_pitches=(0,),
@@ -249,9 +246,7 @@ def capture_evaluation_set(
         neighbors = []
         if capture.attempted_images < max_images_per_address and camera.pano_id is not None:
             try:
-                neighbors = street_view.find_neighbor_cameras(
-                    camera, heading=heading, max_probes=4
-                )
+                neighbors = street_view.find_neighbor_cameras(camera, heading=heading, max_probes=4)
             except Exception:
                 neighbors = []
         neighbor_records = [_camera_record(item.camera) for item in neighbors[:2]]

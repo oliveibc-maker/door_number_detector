@@ -123,6 +123,7 @@ class DoorNumberDetector:
             max_metadata_discoveries=getattr(self.config, "guided_max_metadata_discoveries", 8),
         )
         if guided_planner is not None or guided_perception is not None or self._guided_ocr_mode:
+            self.guided_search: GuidedSearch | ControlledSearch | None
             if use_controlled_search:
                 self.guided_search = ControlledSearch(
                     self.street_view,

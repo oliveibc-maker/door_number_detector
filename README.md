@@ -201,10 +201,24 @@ To inspect an existing CSV without starting the server, open `src/door_number_de
 
 ## Offline guided replay
 
+Capture fixtures only after confirming image retention permission and an explicit spend cap. The capture command's default is a no-network preview; `--confirm-spend` is required before it creates a Google client or requests imagery. Keep the output outside the repository. Example preview:
+
+~~~cmd
+%USERPROFILE%\py311\python.exe -m door_number_detector.core.capture C:\dnd\eval\dev.xlsx --output C:\dnd\data\eval\dev-capture --max-addresses 80
+~~~
+
+The preview reports the selected row count and maximum image cost. To actually capture, the operator must add `--confirm-spend` after reviewing that cap. Capture writes a version-1 manifest, each source image, OCR observations, detected regions and OCR from padded crops. It resumes existing case IDs and reports counts only. Capture and real-image replay are never run by tests.
+
 Run the application-controlled search without a Google key, database, model, or network access using a local version-1 JSON manifest:
 
 ~~~sh
 PYTHONPATH=src uv run --locked --no-sync python -m door_number_detector.core.replay data/compare/replay.json --confidence-threshold 99
+~~~
+
+For an approved captured set, run the OCR-driven policy locally and share only aggregate metrics:
+
+~~~cmd
+%USERPROFILE%\py311\python.exe -m door_number_detector.core.replay C:\dnd\data\eval\dev-capture\manifest.json --allow-image-files --perception ocr --summary-only
 ~~~
 
 Minimal synthetic manifest (coordinates below are synthetic):
@@ -228,9 +242,10 @@ Minimal synthetic manifest (coordinates below are synthetic):
 
 - Frames identify `heading`, optional `pitch` (default 0), `fov` (default 90), optional `camera`, and recorded `ocr`. Synthetic images default to 100x100; set `size` explicitly when needed. Cameras may carry `pano_id`; supply explicit `neighbors` (including an empty list) for metadata replay. Case-level `target_latitude`, `target_longitude`, and `alternative_heading` exercise close-camera geometry.
 - When localization is needed, supply `regions`: normalized `[left, top, width, height]` boxes. Each `crops` entry supplies the actual padded normalized `box`, recorded `ocr`, and `transcription` (string or null). The app pads each region by 10% per side and rounds outward to pixels. OCR confidence is 0 to 1. OCR boxes are relative to the frame or crop being read. Recorded crop pixels must be unambiguous.
-- Categories are `visible`, `uncertain`, `no_number_visible`, and `no_building`. Visible cases require a manual `label`; labels are withheld from perception. Do not substitute source expectations for confirmed visual labels. Uncertain and no-number-visible cases are not counted as known-number misses; accepted results on labelled no-building cases are reported separately.
+- Categories are `visible`, `registry`, `uncertain`, `no_number_visible`, and `no_building`. `visible` requires a manually confirmed visual label; `registry` is scored against the registry after search. In both cases the label is withheld from search, region proposal, and acceptance. Registry disagreements require review because the source label may itself be wrong. Uncertain and no-number-visible cases are not counted as known-number misses; accepted results on labelled no-building cases are reported separately.
 - Missing views, crops, OCR, regions, transcriptions, or neighbor discovery are coverage gaps, not accuracy misses. The command exits 2 for incomplete coverage. Logical image/model attempts are reported separately from billed image calls, which are always zero. Default recorded-replay timings are harness timings, not inference benchmarks.
-- `--max-images`, `--max-model-calls`, `--max-panorama-moves`, and `--max-metadata-discoveries` reproduce a bounded configuration. Output includes effective limits, confidence threshold, covered-case counts, correctness, wrong answers, abstentions, crop agreement, and timing.
+- `--perception ocr` runs the new OCR-driven tile/zoom policy against recorded observations. Tune it on captured fixtures with `--tile-fov`, `--tile-offsets`, `--tile-pitches`, `--near-camera-meters`, `--max-regions-per-view`, `--min-agreeing-views`, `--single-view-confidence`, and `--confidence-threshold`. `--view-tolerance-degrees` allows nearby recorded headings and pitches when a strategy requests a slightly different view; zero is exact matching. `--max-images`, `--max-model-calls`, `--max-panorama-moves`, and `--max-metadata-discoveries` reproduce bounded limits.
+- Output includes effective settings, category-level correct/wrong/abstained counts, wrong share of accepted results, and image p50/p90. Use `--summary-only` when sharing aggregate results; it omits per-case rows. In OCR mode, local replay timings are harness/OCR timings, not a 402 benchmark.
 - Real image files require `--allow-image-files` and an `image` path relative to the manifest directory. Resolve Google storage/cropping/retention terms and company permissions first. This tool does not create an image cache or grant permission to retain imagery. Keep private manifests and images under ignored local data, never in Git.
 - `--pixel-ocr` reruns PaddleOCR on pixels; ensure its models are already cached for offline operation. For explicit local-model evaluation add both `--model-url http://127.0.0.1:8081/v1/chat/completions` and `--model <approved-model>`. That makes loopback model calls only, never Street View calls. New model-selected crops need recorded OCR coverage or `--pixel-ocr`. Pin runtime/model/projector revisions and benchmark models sequentially on 402; measure peak host/Python/OCR/VLM memory separately.
 
