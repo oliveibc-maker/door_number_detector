@@ -378,6 +378,100 @@ On the holdout, guided OCR passes if all of these hold:
 3. Median images per address ≤ 15.
 4. 95th-percentile detector time per address ≤ 120 s on 402.
 
+## Status after U4 round 1 (2026-11-13)
+
+U1 passed on 402. U3 captured only the 17 manually confirmed rows (EUR 3.28),
+because there is no approved extract for more dev rows or for the holdout. U4 round 1
+found no setting under the 5% wrong-share gate. The best was 4 correct and 1 wrong
+out of 5 accepted. The full table and findings are in the runbook section "OCR
+discovery search: dev capture and replay tuning". Settings are not frozen, and U5
+must not run.
+
+The user will not review images by hand. Use automated diagnostics instead of
+the image checks in U4.
+
+Work through the steps below in order. Each code task is one commit, with the
+full checks and a new source-only bundle.
+
+### Step N1 — Free timing and OCR consistency check (USER, no spend)
+
+Replay the best setting with live PaddleOCR on the stored images. This measures
+per-address detector time (criterion 4, apart from network latency). It also checks
+that recorded OCR matches what PaddleOCR produces now.
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.replay C:\dnd\data\eval\dev-capture\manifest.json --perception ocr --allow-image-files --pixel-ocr --summary-only --tile-offsets 0,-25,25,-50,50,-75,75
+```
+
+Expect the same correct/wrong counts as the recorded run (4/1). `median_seconds`
+gives the OCR cost per address.
+
+### Task 7 — Per-case replay diagnostics
+
+Add `--diagnostics` to `core/replay.py`. It must never print numbers, OCR text,
+labels or coordinates; it prints only sanitized case IDs, booleans, counts and
+rounded angles. Per case:
+
+- `label_in_capture`: the label is parsed from any captured frame or crop OCR of
+  the case, whatever the search did. This is the recall ceiling.
+- `label_in_search`: the label is among the search's candidates at any confidence.
+- `label_best_confidence`: the highest confidence of a label reading in the search.
+- For the chosen candidate: `support`, `max_confidence`, `distinct_cameras`,
+  `abs_heading_offset` (rounded to 5°), and `accept_path` (`agreement` or
+  `single_view`).
+- `wrong_kind` for wrong answers: `suffix` if the prediction and label differ only
+  by a trailing letter; `off_axis` if `abs_heading_offset > 30`; otherwise `other`.
+
+Add summary counts for each field: `label_in_capture`, `label_in_search`,
+`wrong_kind`, and `accept_path` split by correct and wrong. Only the scorer reads
+the label. Search and acceptance must not change. Test with synthetic manifests.
+
+Commit: `feat(eval): add count-only replay diagnostics`.
+
+### Task 8 — Allow turning off single-view acceptance
+
+Confidence is rounded to a whole percent, so `single_view_confidence=100` still
+accepts single readings at 99.5% or above. Let `AgreementSelector` take
+`single_view_confidence=None`. Then `GUIDED_SINGLE_VIEW_CONFIDENCE=off` and replay
+`--single-view-confidence off` require multi-view agreement only. Keep the default
+at 99. Add tests in the selector, config and replay suites.
+
+Commit: `feat(guided): allow disabling single-view acceptance`.
+
+### Step N2 — Diagnose on 402 (USER, no spend)
+
+Deploy a new bundle. Run `--diagnostics --summary-only` for the defaults and the
+best setting, and both again with `--single-view-confidence off`. Then pick the
+branch below from the summaries:
+
+| Finding | Next change (tune by replay, one knob at a time) |
+|---|---|
+| Label in capture for few abstaining cases | OCR is the limit. Stop search tuning and start the separate PaddleOCR plan on the stored images (zoom FOV, crop upscaling, detection thresholds). |
+| Label in capture but not in search | Search order or budget is the limit. Try zooms before the remaining tiles, a per-camera tile cap, or neighbour panoramas earlier. |
+| Wrong answers are `off_axis` | Add a heading gate to `AgreementSelector`: a candidate needs `abs_heading_offset <= N`, or readings from 2 or more cameras. Tune `N`. |
+| Wrong answers are `suffix` | Fix how letters attach in zoom crops and region merging. Add parsing tests. |
+| Wrong answers are `other` and single-view | Keep `single_view_confidence=off` if correct answers don't drop. |
+
+### Step N3 — A larger dev set and the holdout (USER, needs approval)
+
+The 5% gate needs about 60 accepted answers with no wrong ones, which is about
+200 addresses at the current acceptance rate. The user provides approved `ID_RUA`
+values for about 200 dev rows and a separate set for about 50 holdout rows, on
+different streets, following the 401 rules. The agent writes one-line
+extract-to-xlsx commands using the existing per-street SQL source. Rows without
+`MANUAL_CATEGORY` are scored as `registry`, and wrong answers are split by Task 7
+diagnostics instead of by hand.
+
+Capture spend cap: 200 × 40 × 0.0064 = EUR 51.20. At the observed ~30 images per
+address, expect about EUR 38. Re-run the round-1 settings on the new set before any
+new tuning.
+
+### Notes
+
+- Tuning `near_camera_m` needs views the capture doesn't have. Use
+  `--view-tolerance-degrees` or leave that setting alone.
+- Don't run U5 until a dev setting meets the gate with at least 60 accepted answers.
+
 ## Out of scope for this plan
 
 - Verification mode (registry-assisted). It needs a new outcome and CSV/database

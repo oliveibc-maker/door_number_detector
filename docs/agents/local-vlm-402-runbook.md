@@ -68,7 +68,7 @@ Local bundles remain under ignored `data/compare/`; they are not committed.
 | v2 | Fixed native localization-coordinate mismatch. On 402, the original 640x640 synthetic scene then localized correctly and its model-selected crop read correctly. |
 | v3 | Fixed discarded panorama-local views and added safe diagnostics. One historical sweep success was recognized; a separate label-formatting defect falsely marked MATCH as NO. |
 | v4 | Fixed Excel/batch label coercion. Offline comparison confirmed that v3 prediction as a true match. v4 was extracted on 402; its 19 batch and 8 source tests passed there. The three remaining known-success rows subsequently all missed. |
-| OCR discovery, `door-number-detector-ocr-discovery-20261113.tar.gz` | Source of `feat/ocr-discovery-search` at `1f46f78` (OCR tiles and zooms, agreement acceptance, capture and replay tools; no VLM needed). Built with `git archive` from tracked files only, so it has no `.env`, `data/`, models or bytecode. SHA-256 `f8645371350f6af8e1ff12bb8e89953f33a015b8408f07ff5d96c283d166e203`. Not yet extracted or tested on 402. |
+| OCR discovery, `door-number-detector-ocr-discovery-20261113.tar.gz` | Source of `feat/ocr-discovery-search` at `1f46f78` (OCR tiles and zooms, agreement acceptance, capture and replay tools; no VLM needed). Built with `git archive` from tracked files only, so it has no `.env`, `data/`, models or bytecode. SHA-256 `f8645371350f6af8e1ff12bb8e89953f33a015b8408f07ff5d96c283d166e203`. Extracted on 402; the 113 tests in the regions, controlled OCR, capture, replay, guided and candidate-selection files passed there. |
 
 The actual smoke-test service used `http://127.0.0.1:8080` with the web server kept
 out of that port. The corporate HTTPS proxy is for Google requests only; local
@@ -173,6 +173,89 @@ d2c2f939587033c0496348ce5410116fa3958c2b784504449fc29046cae5ccc2
    gates. A new held-out cohort, no-building calibration, below-threshold agreement
    acceptance, production service hardening, and representative SQL/host load
    testing are all still outstanding. Do not enable guided by default.
+
+## OCR discovery search: dev capture and replay tuning (2026-11-13)
+
+Work resumed under `docs/agents/discovery-search-plan.md` with the OCR discovery
+bundle (no VLM). This section records aggregates only.
+
+### Dev capture (U3)
+
+The dev set is the same 17 manually confirmed rows as the 2026-11-12 pilot, with
+`MANUAL_CATEGORY=visible` added. The plan asked for about 80 rows; no approved
+extract for more rows or for the holdout exists yet.
+
+| Cases | Image attempts | Images saved | Metadata calls | Fetch errors | OCR errors | No imagery | Estimated cost |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17 | 513 | 510 | 85 | 0 | 0 | 0 | EUR 3.2832 |
+
+The capture is under `C:\dnd\data\eval\dev-capture` on 402 (about 30 images per
+address against a cap of 40).
+
+### Replay tuning (U4, round 1)
+
+All runs used `--perception ocr --allow-image-files --summary-only` on the dev
+capture. Defaults: threshold 99, 12 images, tile offsets `0,±25,±50`, pitch 0,
+3 regions per view, 2 agreeing views, single-view confidence 99, near-camera 5 m.
+
+| Change from defaults | Correct | Wrong | Accepted | Wrong share | Images p50/p90 | Image attempts |
+|---|---:|---:|---:|---:|---:|---:|
+| None | 4 | 2 | 6 | 33% | 12/12 | 153 |
+| Min agreeing views 3 | 4 | 2 | 6 | 33% | 12/12 | 153 |
+| Single-view confidence 100 | 3 | 1 | 4 | 25% | 12/12 | 164 |
+| Threshold 100 | 2 | 1 | 3 | 33% | 12/12 | 175 |
+| Max regions 2 | 4 | 2 | 6 | 33% | 12/12 | 153 |
+| Tile pitches 0,15 | 4 | 1 | 5 | 20% | 12/12 | 155 |
+| Max images 15 | 4 | 2 | 6 | 33% | 12/15 | 177 |
+| Tile offsets `0,±25` | 3 | 2 | 5 | 40% | 12/12 | 148 |
+| Tile offsets `0,±25,±50,±75` (wide) | 4 | 1 | 5 | 20% | 12/12 | 155 |
+| Wide + max regions 2 | 4 | 1 | 5 | 20% | 12/12 | 155 |
+| Wide + max regions 1 | 4 | 2 | 6 | 33% | 12/12 | 155 |
+| Wide + pitches 0,15 | 4 | 1 | 5 | 20% | 12/12 | 155 |
+| Wide + single-view 100 | 3 | 1 | 4 | 25% | 12/12 | 164 |
+| Wide + single-view 100 + min views 3, 4, 5 or 6 | 2 | 1 | 3 | 33% | 12/12 | 174–175 |
+| Min views 3 + single-view 100 (+ threshold 100, + max images 15) | 2 | 1 | 3 | 33% | 12/12 (15/15 with 15 images) | 174–205 |
+
+Two runs are not valid comparisons because they asked for views that were not
+captured: near-camera 10 m covered 13/17 cases, and wide offsets with 15 images
+covered 16/17.
+
+### Findings
+
+1. **No setting meets the 5% wrong-share gate.** The best results are 4 correct
+   and 1 wrong out of 5 accepted (20%), from wide offsets or from adding pitch 15.
+   Both add tiles at the end of the queue and change one case. That is too small
+   an effect to call a real improvement.
+2. **Recall, not the image budget, is the main limit.** In every run, 11–14 of the
+   17 addresses abstain and the median address uses all 12 images. Raising the
+   budget to 15 changed no answer. We don't yet know whether the correct number
+   appears anywhere in the ~30 captured images for the abstaining addresses.
+3. **Single-view acceptance can't be turned off.** OCR confidence is
+   rounded to a whole percent, so a reading at 99.5% or above counts as 100.
+   Single-view confidence 100 therefore still accepts one image. The
+   "min views 3–6" runs did not test multi-view agreement on its own. At the
+   default 99, the single-view path gives 1 correct and 1 wrong answer.
+4. **One wrong answer survives every strict setting.** It is read at 100 by
+   rounding, in one or more images. Without per-case diagnostics we can't tell
+   whether it is a neighbouring plaque, a number that isn't a door number, a
+   suffix mismatch (for example `12` against `12A`) or a label problem.
+5. **The dev set is too small for the gate.** One wrong answer in 5 accepted is
+   20%. To support a wrong share of 5% or less at 95% confidence, we need about
+   60 accepted answers with no wrong ones (rule of three). At the observed
+   ~30% acceptance rate that is about 200 addresses.
+6. **Compared with the sweep on the same 17 rows** (live pilot, 2026-11-12), the
+   sweep had 4 correct and 3 wrong with 1,106 images (about 65 per address).
+   Guided OCR at defaults had 4 correct and 2 wrong with 153 images (about 9 per
+   address), so 86% fewer images for the same recall. This is not a qualified
+   comparison: the 17 rows were also used for tuning, the sweep ran live while
+   guided ran as a replay, and the sweep's threshold for that pilot was not
+   recorded.
+7. **Detector time is not measured yet.** Replay times exclude OCR, so pass
+   criterion 4 (p95 ≤ 120 s per address on 402) is still unmeasured.
+
+Decision: don't freeze settings, don't change defaults, and don't run the U5
+holdout. Next steps are in the "Status after U4 round 1" section of
+`docs/agents/discovery-search-plan.md`.
 
 ## Results (measured 2026-11-11 on WSTPPORT402)
 
