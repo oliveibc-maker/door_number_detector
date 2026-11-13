@@ -393,8 +393,10 @@ in the search; ten have no parseable label in any captured OCR/crop. The default
 wrong c0017 is a single-view reading at 25° and disappears with wide offsets or
 single-view acceptance off. Wrong c0006 remains at the target heading: with
 single-view off it is supported by two views from one camera about 9 m away. It
-may be a registry error, but count it as wrong until independently verified. No
-settings are frozen; U5 must not run.
+may be a registry error, but count it as wrong until independently verified. The
+corrected v4 histogram shows all 3 accepted correct cases and c0006 have support
+from exactly 1 camera. A multi-camera gate would remove correct answers as well
+as the wrong one, so do not add one. No settings are frozen; U5 must not run.
 
 The user will not review images by hand. Use aggregate automated diagnostics
 instead of the image checks in U4. Tasks 7 and 8 are in commit `45c1653` and
@@ -462,7 +464,7 @@ camera-to-target distance.
 
 Commit after final checks: `feat(eval): summarize camera support in replay diagnostics`.
 
-### Step N2 — Diagnose on 402 (USER, no spend)
+### Step N2 — Diagnose on 402 (USER, no spend, DONE)
 
 Deploy bundle v4 and run this one free replay. Share its summary JSON only.
 Use the correct/wrong distinct-camera counts to decide whether a multi-camera
@@ -483,6 +485,23 @@ Then pick the branch below from the summary:
 | Wrong and correct answers have the same camera support | Do not add a camera gate; improve OCR/search coverage instead. |
 | Wrong answers are `suffix` | Fix how letters attach in zoom crops and region merging. Add parsing tests. |
 | Wrong answers are `other` and single-view | Keep `single_view_confidence=off` only if it reduces wrong answers without unacceptable loss of correct answers. |
+
+### Step N2b — Replay the full captured view budget (USER, no spend)
+
+The 12-image search leaves two labels unreached even though they appear in the
+stored capture. Replay up to the capture cap with the wide offsets and
+agreement-only acceptance. This makes no Street View calls. If coverage is less
+than 17/17, discard the comparison. Report the aggregate summary only.
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.replay C:\dnd\data\eval\dev-capture\manifest.json --perception ocr --allow-image-files --summary-only --diagnostics --tile-offsets 0,-25,25,-50,50,-75,75 --single-view-confidence off --max-images 40
+```
+
+If the search finds more labels and correct answers without adding wrong answers,
+the next experiment is search ordering/coverage within the existing captured
+views. If it does not, OCR/capture coverage is dominant; do not keep increasing
+budgets or lower the confidence threshold. PaddleOCR tuning remains a separate
+offline plan on the approved stored images.
 
 ### Step N3 — A larger dev set and the holdout (USER, needs approval)
 

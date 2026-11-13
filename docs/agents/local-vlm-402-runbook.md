@@ -298,15 +298,16 @@ confidence-100 threshold nor more within-camera agreement solves it. Its mismatc
 could be a bad registry label; absent an independent label check, it remains a
 wrong answer for the gate. There is no evidence for an off-axis explanation.
 
-Next, get aggregate accepted camera-count histograms for correct and wrong cases.
-Only add a multi-camera acceptance rule if correct cases have more camera support
-than c0006; otherwise it would suppress valid answers without addressing the
-observed error. The first v3 histogram implementation incorrectly emitted an
-empty wrong-camera bucket even though c0006's per-case record showed one camera.
-That replay cannot decide the camera-gate question. v4 fixes the grouping; rerun
-the aggregate-only replay before drawing that conclusion. Ten-of-17 capture misses
-are an OCR/capture-coverage ceiling; the two label reads missed by search point
-to a smaller search-order/budget gap.
+The v4 histogram confirms all three correct cases and c0006 have one-camera
+support. A multi-camera acceptance gate would reject the same number of correct
+and wrong cases, so do not add one. The v3 histogram's empty wrong bucket was a
+bug; only the corrected v4 histogram is valid. Ten-of-17 capture misses are an
+OCR/capture-coverage ceiling; the two label reads missed by search point to a
+smaller search-order/budget gap.
+
+Next, run the free full-capture replay in the discovery plan to see whether
+additional recorded views find labels missed by the 12-image search. Do not spend
+more Street View calls or run the holdout.
 
 Decision: don't freeze settings, don't change defaults, and don't run the U5
 holdout. Next steps are in the "Status after N2 diagnostics" section of
