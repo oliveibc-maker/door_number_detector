@@ -1,11 +1,177 @@
 # Feasibility runbook: llama-server + Qwen2.5-VL-3B on WSTPPORT402
 
-Date: 2026-11-12
+Last updated: 2026-11-13
 Scope: WSTPPORT402 deployment notes, runtime feasibility, and the bounded labeled
 pilot. The initial runtime feasibility checks used synthetic images only; the
 separate pilot below made real Street View calls. `DETECTION_STRATEGY=sweep` remains
 the application default.
 Source of decisions: `docs/research/local-vlm-runtime-comparison-2026-11-10.md`.
+
+## Pause decision and handoff (2026-11-13)
+
+**Experiments are paused at the user's request. Do not start another live guided
+run, image capture, model download, or deployment as part of this handoff.** The
+latest source deployment on 402 is v4. Keep sweep as the application default;
+guided is not qualified for routine use. Issues #13 and #14 remain unfinished.
+
+The original guided pilot failed 0/17 versus sweep's 4/17. The subsequent
+application-controlled implementation recovered only one of those four known
+sweep successes across staged v3/v4 checks. Passing synthetic checks, transport
+checks, and unit tests did not establish real-scene localization quality.
+
+The latest evidence is 36 localization calls returning zero usable regions on
+the three remaining known-success rows. No crop OCR, crop reading, or targeted
+zoom branch was reached in that run. Do not lower the confidence threshold or
+increase paid budgets to conceal this failure. The immediate failing interface
+is localization; the logs do not establish whether the correct plaques were
+visible, why no usable regions were returned, or whether another model would help.
+
+### Work implemented
+
+- `core/guided.py`: retain OCR evidence independently of model-selected actions;
+  deduplicate readings by panorama/view/number and retain the strongest reading.
+  Explicit legacy action-planner injection remains available for diagnostics.
+- `core/controlled.py`: application-owned bounded view queue, strict budgets,
+  local padded crops, targeted zooms, nearby panorama moves, retargeting after
+  moves, camera-local queue completion, and count-only diagnostics. Multiple
+  crops of one view cannot manufacture extra votes for the same number.
+- `core/perception.py`: narrow localization and crop-transcription interface,
+  label-blind prompts, secured cancellable loopback transport, strict responses,
+  and a fixed aspect-preserving 896x896 localization canvas mapped back to source
+  coordinates. Crop transcription remains diagnostic, not an acceptance override.
+- `core/ocr.py`: crop observations preserve corners instead of applying the
+  Street View full-frame corner mask. OCR-supported adjacent suffixes can be
+  composed inside a selected crop without inventing characters.
+- `core/google_street_view.py`: bounded probes cover opposing directions early;
+  cancellation is checked between metadata probes. No automatic full-sweep fallback.
+- `core/replay.py`: recorded-observation replay, optional pixel OCR and explicit
+  loopback-model evaluation, missing-coverage reporting, private image-file opt-in,
+  effective configuration and diagnostic summaries. Replay never fetches missing
+  Street View imagery; billed image calls are zero.
+- `core/batch.py` and `core/sources/excel.py`: preserve numeric/text label types
+  through Excel loading and batch iteration, fixing spurious decimal suffixes
+  without stripping punctuation or leading zeros from literal text labels.
+- Added regression/security/contract tests; updated `.env.example`, README and
+  both English/Portuguese flowcharts. Existing public output schemas, candidate
+  acceptance threshold, authentication, and cancellation persistence rules remain.
+
+### Deployment sequence
+
+Source-only archives were transferred to 402 through the existing offline/RDP
+workflow. No new runtime/model installation was needed. Archives excluded `.env`,
+credentials, imagery, workbooks, result data, Python bytecode and model files.
+Local bundles remain under ignored `data/compare/`; they are not committed.
+
+| Bundle | Change and observed validation |
+|---|---|
+| Initial, `...-20261113.tar.gz` | Controlled search and replay; 57 guided/replay tests passed on 402. Model health initially failed because llama-server was not running; starting it restored loopback connectivity. |
+| v2 | Fixed native localization-coordinate mismatch. On 402, the original 640x640 synthetic scene then localized correctly and its model-selected crop read correctly. |
+| v3 | Fixed discarded panorama-local views and added safe diagnostics. One historical sweep success was recognized; a separate label-formatting defect falsely marked MATCH as NO. |
+| v4 | Fixed Excel/batch label coercion. Offline comparison confirmed that v3 prediction as a true match. v4 was extracted on 402; its 19 batch and 8 source tests passed there. The three remaining known-success rows subsequently all missed. |
+
+The actual smoke-test service used `http://127.0.0.1:8080` with the web server kept
+out of that port. The corporate HTTPS proxy is for Google requests only; local
+model transport deliberately ignores proxy environment variables. A refusal on
+loopback is not evidence that the Google proxy must be applied to model traffic.
+Keep the qualified model/token settings below; no alternative model was benchmarked.
+
+### Measured 2026-11-13 results
+
+| Run | Revision | Matches | Images | Model calls | Panorama moves | Total metadata calls | Detector time | Estimated image cost |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| First manually confirmed row; later checked as a historical sweep miss | v2 | 0/1 | 5 | 5 | 2 | 9 | 246.3 s | EUR 0.0320 |
+| One historical sweep success | v3 | 1/1 after offline label check | 3 | 2 | 0 | 5 | 97.9 s | EUR 0.0192 |
+| Three remaining historical sweep successes | v4 | 0/3 | 36 | 36 | 6 | 27 | 1756.5 s | EUR 0.2304 |
+
+These are staged checks across revisions, not a single fixed-version acceptance
+experiment or a fresh holdout. Across the four selected historical successes,
+recognition was 1/4, versus 4/4 in their historical sweep results. That is a failed
+recovery checkpoint, not a population-wide accuracy estimate. No new accepted
+wrong number was reported in these checks; abstaining on three successes is not
+evidence of adequate recall or general precision.
+
+The three live runs above total 44 image attempts and EUR 0.2816 at the recorded
+EUR 0.0064/image estimate, excluding the earlier 17-row pilot and local-only
+synthetic calls. Per-address ceilings stayed at 12 images, 16 model attempts,
+2 panorama moves and 8 metadata discoveries. Total metadata counts include the
+initial camera lookup in addition to discovery calls. No resource ceiling was
+shown to be exceeded. The confidence threshold was not intentionally changed;
+its effective numeric value was not included in the shared diagnostics, so
+record it explicitly before any future paired evaluation.
+
+### What the final diagnostics establish
+
+- All 36 localization results contained zero usable regions. The run therefore
+  exercised deterministic views and full-view OCR, not the intended crop/zoom loop.
+- Full-view OCR did produce some number observations, but none was accepted.
+  The logs do not establish whether any of those readings matched the manual label.
+- Summed localization wall times were approximately 1737.5 seconds of the run's
+  1756.5 seconds (98.9%). Typical calls were about 39-44 seconds, with two outliers
+  of 169.17 and 191.14 seconds. This measures elapsed request time, not pure model
+  compute; queueing or other host activity was not diagnosed.
+- No crop-reading or two-reader-agreement conclusion can be drawn from that run:
+  there were no crop operations. The 896x896 synthetic fix remains a valid
+  coordinate correction but did not solve real-scene localization.
+- The controller logs post-adapter regions, not raw responses. The raw-output
+  versus filtering distinction cannot be reconstructed from these diagnostics.
+
+### Evidence retained and gaps
+
+CSV, metrics and logs stay private on 402 under the separate run roots:
+
+- `C:\dnd\data\guided-smoke-20261113`
+- `C:\dnd\data\guided-known-success-v3`
+- `C:\dnd\data\guided-remaining-successes-v4`
+
+The source pilot workbook and derived one-/three-row workbooks remain local under
+`C:\dnd\`. Do not publish rows, coordinates, street names, keys or raw OCR text.
+The original v3 CSV's false MATCH flag was not overwritten; its corrected match
+was established by read-only comparison with the one-row source workbook.
+
+The user counted zero PNG/JPG/JPEG files under `C:\dnd\data`. No images from
+these failed searches are available for pixel replay there. The development
+workspace contains 16 older image files under the checked debug/compare roots;
+their contents, relevance and permitted reuse were not assessed in this handoff.
+They were not transferred to 402 or used for new inference. Organization/Google
+imagery storage and reuse permissions remain unconfirmed. Existing retention is
+not itself permission for another use or further caching.
+
+Last full local verification before this documentation-only handoff passed all
+AGENTS.md gates: lock check, package build, compileall, Ruff lint/format, mypy,
+and 219 unit tests. That is not equivalent to running the full suite on 402.
+The implementation and tests remain uncommitted in the development worktree;
+no commit, push or release was made. The branch is `prototype/agent-search`, with
+base HEAD `ee8469b` (`fix(guided): constrain OCR candidate selection`); this HEAD
+alone does not contain the uncommitted redesign. v4 does not contain this later
+pause record. The frozen local deployment archive is
+`data/compare/door-number-detector-guided-20261113-v4.tar.gz`, SHA-256:
+
+```text
+d2c2f939587033c0496348ce5410116fa3958c2b784504449fc29046cae5ccc2
+```
+
+### Prerequisites to resume
+
+1. Keep routine strategy on sweep. Pause is a workflow decision, not a verified
+   remote shutdown: the model console may still be open on 402. Stop it with
+   Ctrl+C when finished; this handoff did not remotely stop processes or alter
+   the host's `.env`, Windows services or SQL configuration.
+2. Obtain an approved representative local image set and retention policy before
+   copying/reusing old imagery or capturing new API images. Do not repeat paid
+   batches merely to regenerate missing evidence.
+3. Use human-marked plaque regions to test localization independently of crop
+   transcription and PaddleOCR. Compare outputs on the same permitted pixels,
+   withholding labels from model prompts. Capture raw-vs-filtered region counts
+   safely if needed; do not infer a model-quality cause from empty counts alone.
+4. Evaluate OCR-box-driven regions/zooms and selective VLM crop reading as a
+   proposed alternative, not an implemented fix. Compare through replay/ablations
+   before another live deployment. Model comparisons (7B, Qwen3-VL, PaddleOCR-VL)
+   remain unperformed and must respect 402 compatibility and resource limits.
+5. Before any authorized paid checkpoint, freeze source/runtime/model/projector
+   revisions, effective threshold and budgets; predeclare spending and accuracy
+   gates. A new held-out cohort, no-building calibration, below-threshold agreement
+   acceptance, production service hardening, and representative SQL/host load
+   testing are all still outstanding. Do not enable guided by default.
 
 ## Results (measured 2026-11-11 on WSTPPORT402)
 
@@ -135,6 +301,77 @@ which failed this check. Do not resume a full guided pilot until this diagnostic
 passes and the one-row smoke test demonstrates a valid candidate outcome.
 
 ## Validation status
+
+### Application-controlled redesign (2026-11-13)
+
+Configured guided runs now use an application-owned queue and narrow local
+perception (`locate_regions` and `read_crop`), not model-selected actions. The old
+`diagnose_guided_candidate.py` probe above remains a historical action-planner
+diagnostic; it is not an acceptance test for the redesign. Explicit planner
+injection remains supported for legacy diagnostics and tests.
+
+Use the offline replay command documented in README before any additional paid
+pilot. Recorded replay is network-free by default. Pixel OCR and loopback model
+evaluation are explicit flags; use approved image files only after resolving
+storage/cropping/retention permissions. Replay gaps are reported, never filled by
+live requests. Keep manual labels outside model prompts and freeze the confidence
+threshold and budgets when comparing versions.
+
+Synthetic perception was tested on 402 on 2026-11-13: crop transcription returned
+`62`, but localization of the 640x640 synthetic scene returned pixel coordinates
+matching a 896x896 internal canvas. Sending the same scene at 896x896 localized
+the plaque correctly. The adapter now explicitly letterboxes localization inputs
+to 896x896 and removes padding when mapping boxes back to the source. Keep
+`--image-min-tokens 1024 --image-max-tokens 1280`. Offline tests cover the captured
+box, landscape/portrait padding, and automatic source-crop OCR. The updated adapter
+passed the original 640x640 synthetic localization and automatic-crop reading test
+on 402 after v2 was transferred. This did not predict real-scene performance.
+
+The redesigned controller has had the staged live checks recorded above, but not
+a complete fixed-version 17-row comparison or a fresh holdout.
+OCR/model agreement does not enable below-threshold acceptance. No-building stops
+remain disabled. Keep sweep as default; do not infer accuracy gains from CI.
+Before production, measure the combined application/OCR/model peak memory and
+typical SQL workload, verify cancellation again after model/runtime changes, and
+use a model port distinct from the web server (for example 8081 versus 8080).
+The original commands and pilot measurements below retain their historical port.
+
+### First redesigned live smoke test (2026-11-13)
+
+The first manually labelled workbook row, not verified as a prior sweep success,
+returned no accepted prediction: 0/1 matches, 5 images, 5 model calls, 2 panorama
+moves, 9 total metadata calls, 246.3 seconds, and EUR 0.032 estimated image cost.
+The stop reason was `search_complete`; the best OCR reading was year-like at 79%
+and was correctly rejected by the unchanged confidence policy. There were no
+reported operational errors. Nine metadata calls comprise the initial lookup plus
+the eight-discovery ceiling, not a discovery-budget overrun.
+
+Offline reproduction found that moving panoramas could skip queued views on the
+previous camera. The controller now finishes pending camera-local views before
+moving, including neighbor fallback views; close-camera starts use two opposed
+wide views. Regression tests cover a candidate visible only in an abandoned view.
+This establishes a scheduling defect, not the cause of the particular live miss.
+Count-only view/localization/crop diagnostics have been added to distinguish
+perception failures without logging private text or coordinates. Verify the
+historical sweep result for this row before another paid comparison; do not lower
+the confidence threshold or start the full cohort based on this smoke test.
+
+### Known-sweep-success smoke test with v3 (2026-11-13)
+
+A row selected by matching historical sweep predictions to manual labels produced
+a found result at 100% OCR confidence: `candidate_found`, 3 images, 2 model calls,
+0 panorama moves, 5 metadata calls, 97.9 seconds, and EUR 0.0192 estimated cost.
+The batch incorrectly marked the prediction wrong because numeric label `275`
+became `275.0` while iterating a pandas row containing float coordinates. This is
+an evaluation false negative, not evidence that the detected number differed.
+
+Excel labels are now explicitly read as text and batch iteration preserves column
+types. Regression tests exercise actual Excel round trips and protect leading-zero
+and literal dotted text labels. Do not remove decimal suffixes from arbitrary
+label strings or change the confidence threshold. The existing result can be
+checked against the one-row source workbook offline; a paid rerun is unnecessary
+for this comparison defect. One recognized known-success address does not qualify
+the full cohort, model accuracy, image savings, or production performance.
 
 | Check | Result |
 |---|---|

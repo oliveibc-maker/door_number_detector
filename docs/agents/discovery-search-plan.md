@@ -1,0 +1,389 @@
+# Development plan: OCR-driven discovery search
+
+Created: 2026-11-13. Audience: the implementing agent. Read this whole file before
+starting. Work through the tasks in order. Each task is one commit.
+
+## Goal
+
+Find the door number at an address from Street View with **few wrong answers**,
+better recall than the current sweep, and about 15 images or fewer per address.
+The main use is **discovery**: the registry number (`NOME_COMPLETO_PORTA`) is
+unknown to the search. A later opt-in verification mode is out of scope here.
+
+The search works in two stages, like a person zooming in Street View:
+
+1. Fetch a few medium-angle "tiles" (FOV 30) pointed at the building front.
+2. Run PaddleOCR on each tile. Treat its text boxes as places worth zooming into.
+3. Fetch a zoomed view (FOV 10–15) centred on each promising box.
+4. Accept a number only when independent images agree, or one reading is near-certain.
+
+No language or vision model is used. The local VLM path stays in the code as an
+option but is not used, changed, or deleted by this plan.
+
+## Why (short)
+
+- Street View images are at most 640 px. At FOV 90 that is about 7 px per degree.
+  An 8 cm digit 10 m away is about 3 px tall, so wide views cannot locate plaques.
+  The VLM localization returned zero regions in 36 of 36 real calls (see
+  `docs/agents/local-vlm-402-runbook.md`).
+- The sweep (`core/sweep.py`) uses 91 images at FOV 10 around one heading. It found
+  4 of 17 visible numbers in the pilot, with 3 confident wrong answers, and spends
+  all 91 images on every miss.
+- Address points often lie on the road near the camera. The heading to them then
+  points along the street, not at the building (issue #8).
+- The new `ControlledSearch` (`core/controlled.py`) already has a bounded queue,
+  crops, zooms, neighbour panoramas, and replay support. Only its localization
+  step failed. This plan replaces that step with OCR text boxes.
+
+## Ground rules
+
+- Follow `AGENTS.md`. Use `uv run` only. Run focused tests while working and the
+  full check list below before each commit.
+- Commit subjects: `type(scope): imperative summary`, lowercase. Do **not** push,
+  open PRs, or comment on GitHub issues unless the user asks.
+- **Never** make live Street View, Google, or SQL calls, and never run the capture
+  tool with `--confirm-spend`. Tests use fakes only. Steps marked **USER** are run
+  by the user on WSTPPORT402. For those, write **one-line** Windows CMD commands
+  joined with `&&`. The user only shares aggregate summaries; never ask for rows,
+  coordinates, labels, keys, or raw OCR text.
+- The registry number must never reach search, region proposal, or acceptance code.
+  Only the replay scorer and the batch `MATCH` column may read it.
+- Do not change: CSV columns, database schema, web API, authentication/CSRF,
+  `CONFIDENCE_THRESHOLD` default, the default `DETECTION_STRATEGY=sweep`, or the
+  VLM code. The only intended change to sweep behaviour is Task 4b.
+- Keep images, manifests, and results under `APP_DATA_DIR` or another path outside
+  the repository. `data/` is git-ignored. Never commit them.
+- Stop and ask the user if: a test would need weakening; a task seems to need a
+  contract change not listed here; or a check fails twice for an unclear reason.
+
+Full checks (run from the repo root):
+
+```sh
+export PYTHONPATH=src
+uv lock --check
+uv build
+uv run --locked --no-sync python -m compileall -q src tests
+uv run --locked --no-sync ruff check src tests setup.py
+uv run --locked --no-sync ruff format --check src tests setup.py
+uv run --locked --no-sync mypy
+uv run --locked --no-sync python -m unittest discover -s tests -v
+```
+
+## Existing code to know
+
+| Where | What |
+|---|---|
+| `core/controlled.py` `ControlledSearch.run` | Queue of `(camera, GuidedView)`. For views with `fov >= 60`, calls `perception.locate_regions`, crops each region, runs crop OCR, calls `perception.read_crop`, then prepends a zoom view. Counts `model_calls`. |
+| `core/guided.py` | `GuidedView(heading, pitch, fov)`, `OCRObservation(identifier, candidate, text, confidence, box)`, `SearchLimits`, `GuidedSearch._region_view` (box → zoom view, pitch-correct), `_view_key`. |
+| `core/ocr.py` `DoorNumberOCR` | `extract_observations(image)` returns `OCRReading(text, confidence 0–1, box normalized (x, y, w, h), number_candidates)` for **every** detected text line. `WATERMARK_STRIP_FRACTION = 0.06`. |
+| `core/candidate_selection.py` | `Candidate(number, confidence 0–100, heading_offset, pitch, fov)`. `CandidateSelector.select`, `should_stop`, `_swap_suspicious`, `_suspicion`. Shared with sweep. |
+| `core/parsing.py` | `parse_ocr_text`, `DOOR_NUMBER_PATTERN`, `GOOGLE_WATERMARK_PATTERN`. Shared with sweep. |
+| `core/google_street_view.py` | `StreetViewFetcher.get_image`, `resolve_camera`, `find_neighbor_cameras`, `heading_to_target`, `distance_m`. `CameraPosition(latitude, longitude, road_heading, fallback, pano_id)`. |
+| `core/replay.py` | Offline replay of a JSON manifest. `ReplayScene` serves recorded frames, OCR, crops, regions. `run_case` scores; `main` is the CLI. |
+| `core/detector.py` | Builds `ControlledSearch` with `LocalHTTPPerception` when `DETECTION_STRATEGY=guided`. Computes an "alternative heading" for near-camera starts. |
+| `core/config.py` | `GUIDED_*` settings. |
+
+`ControlledSearch` already deduplicates readings per panorama/view/number, so the
+number of `Candidate` entries for a number equals the number of distinct images that
+read it. Crops of one view merge into that view's entry.
+
+## Tasks
+
+### Task 0 — Bank the current work
+
+The worktree on `prototype/agent-search` holds uncommitted, checked work (controlled
+search, perception, replay, Excel label-type fix, docs).
+
+1. Run the full checks. If anything fails, stop and report.
+2. Look at `git diff` for `core/batch.py`, `core/sources/excel.py`,
+   `tests/test_batch.py`, `tests/test_sources.py`. If their changes are only the
+   label-type fix (text dtype for `NOME_COMPLETO_PORTA`, `itertuples` + `dict`),
+   commit them alone: `fix(batch): preserve excel label types`. Otherwise include them
+   in the next commit.
+3. Commit the remaining source and tests: `feat(guided): add application-controlled
+   search and offline replay`.
+4. Commit the docs, `.env.example`, and flowcharts: `docs(guided): record 402 guided
+   pilot results and pause`. This plan file goes in the same commit.
+5. Create branch `feat/ocr-discovery-search` from that commit. All later tasks go there.
+6. Backport the label fix to main: create `fix/excel-label-types` from `origin/main`
+   and cherry-pick the fix commit. If it conflicts, `git cherry-pick --abort`, delete
+   that branch, and report. Do not push.
+
+Done when: `git status` is clean on `feat/ocr-discovery-search`.
+
+### Task 1 — OCR region proposer
+
+New module `core/regions.py` with one pure function:
+
+```python
+def propose_regions(
+    observations: Sequence[OCRObservation], *, limit: int = 3
+) -> tuple[tuple[float, float, float, float], ...]:
+```
+
+Rules, in order:
+
+1. Ignore observations with no `box`, or whose box top is at or below
+   `1 - WATERMARK_STRIP_FRACTION`, or whose text matches `GOOGLE_WATERMARK_PATTERN`.
+2. Score: `3` if `candidate is not None`; else `2` if the text has any digit; else `1`
+   if the stripped text is 1–4 characters long; otherwise ignore it.
+3. Sort by score (high first), then box area (small first).
+4. Merge: if a box overlaps a selected box once both are padded by 50% of their own
+   width/height, replace the selected box with the union of the two. This keeps
+   "12" and an adjacent "A" in one zoom.
+5. Skip exact duplicate boxes (one OCR line can produce several observations).
+6. Return at most `limit` boxes, normalized `(x, y, w, h)`, each inside `[0, 1]`.
+
+Tests in new `tests/test_regions.py`: watermark-strip and watermark-text exclusion,
+scoring order, the merge of a number and an adjacent letter, deduplication, limit,
+empty input. No images are needed; build `OCRObservation` values directly.
+
+Commit: `feat(guided): propose zoom regions from ocr boxes`.
+
+### Task 2 — Search plan and OCR mode in `ControlledSearch`
+
+In `core/controlled.py`:
+
+1. Add a frozen dataclass, with validation in `__post_init__` (positive values,
+   `10 <= tile_fov <= 120`, non-empty tuples):
+
+   ```python
+   @dataclass(frozen=True)
+   class SearchPlan:
+       tile_fov: int = 30
+       tile_offsets: tuple[float, ...] = (0, -25, 25, -50, 50)
+       tile_pitches: tuple[float, ...] = (0,)
+       near_camera_m: float = 5.0
+       max_regions_per_view: int = 3
+       zoom_source_min_fov: int = 20
+   ```
+
+2. Add a pure function `initial_views(camera, target, plan) -> list[GuidedView]`:
+   - `d = StreetViewFetcher.distance_m(camera, target)`.
+   - If `d > plan.near_camera_m`: bases = `[heading_to_target]`.
+   - Else if `camera.road_heading` is not `None`: bases =
+     `[(road + 90) % 360, (road - 90) % 360]`. These face the building fronts on both
+     sides of the road.
+   - Else: bases = `[heading_to_target, (heading_to_target + 180) % 360]`.
+   - Output order: for each pitch, for each offset, for each base →
+     `GuidedView((base + offset) % 360, pitch, plan.tile_fov)`. Interleaving bases means
+     both sides are tried early.
+3. Extract two small helpers from the existing inline code, without changing behaviour:
+   `crop_pixel_box(region, image) -> tuple[int, int, int, int]` (the 10% padded crop)
+   and `zoom_view(view, image, region) -> GuidedView` (the zoom FOV formula plus
+   `_region_view`). Task 5 reuses them.
+4. Allow `perception: VisualPerception | None` and add `plan: SearchPlan | None = None`
+   to `__init__`. **OCR mode** is `perception is None`. In OCR mode:
+   - The initial queue is `initial_views(camera, target, plan)` on `camera`.
+     `initial_alternative_heading` is ignored. `initial_heading` is still used for
+     candidate `heading_offset`.
+   - Regions come from `propose_regions(observations, limit=plan.max_regions_per_view)`
+     for views with `fov >= plan.zoom_source_min_fov`. No `model_calls` are counted
+     and `read_crop` is not called. Crop OCR and the prepended zoom stay the same.
+   - Neighbour panorama views and the two views added after a panorama move use
+     `plan.tile_fov` and offsets `±25` instead of FOV 90 / 60 and `±30`.
+   - The VLM mode (perception given) behaves exactly as it does now.
+5. Log counts only, as now. Never log text, numbers, or coordinates.
+
+Tests in `tests/test_guided.py` (or new `tests/test_controlled_ocr.py`), using the
+fake Street View and OCR patterns already in `tests/test_guided.py`:
+- `initial_views` for far target, near target with road heading (both sides,
+  interleaved), near target without road heading.
+- OCR mode makes zero model calls and never touches a perception object.
+- A number readable only in the zoom of a tile is found, and the zoom view equals
+  `zoom_view(tile, image, region)`.
+- The `max_images` limit holds in OCR mode.
+- All existing VLM-mode tests still pass unchanged.
+
+Commit: `feat(guided): add ocr-driven tile and zoom search mode`.
+
+### Task 3 — Agreement acceptance for guided OCR mode
+
+In `core/candidate_selection.py` add `AgreementSelector(CandidateSelector)`:
+
+- `__init__(confidence_threshold, *, min_views=2, single_view_confidence=99, logger=None)`.
+- `support(number)` = number of candidates with that number and
+  `confidence >= confidence_threshold`.
+- `select(candidates)`: rank by `(support, confidence, -abs(heading_offset or 0),
+  len(number))`, high first. Apply the inherited `_swap_suspicious`. Then
+  `accepted = self._qualifies(chosen) and (support(chosen.number) >= min_views or
+  (chosen.confidence >= single_view_confidence and
+  self._suspicion(chosen.number) is Suspicion.CLEAN))`.
+- Keep the inherited `should_stop`. `ControlledSearch.accepted()` already requires
+  both `select(...).accepted` and `should_stop([winner])`.
+
+Do not change `CandidateSelector` itself. Sweep keeps using it.
+
+Tests in `tests/test_candidate_selection.py`: one view below `single_view_confidence`
+is rejected; two images agreeing are accepted; one view at or above
+`single_view_confidence` is accepted when clean but not when year-like; ties are
+broken by smaller heading offset; base-class tests are unchanged.
+
+Commit: `feat(guided): require multi-view agreement in ocr mode`.
+
+### Task 4 — Configuration, wiring, docs (4a) and parsing precision (4b)
+
+**4a.** In `core/config.py` add:
+- `guided_perception` from `GUIDED_PERCEPTION`, values `ocr` (default) or `vlm`;
+  anything else raises `ValueError`.
+- `guided_min_agreeing_views` from `GUIDED_MIN_AGREEING_VIEWS`, default 2.
+- `guided_single_view_confidence` from `GUIDED_SINGLE_VIEW_CONFIDENCE`, default 99,
+  valid range 1–100.
+- Change the `GUIDED_NEAR_CAMERA_METERS` default from 2.0 to 5.0.
+
+In `core/detector.py`, when `DETECTION_STRATEGY=guided`, `guided_perception == "ocr"`,
+and nothing is injected:
+- Build `ControlledSearch(street_view, ocr, None, AgreementSelector(...), limits=...,
+  plan=SearchPlan(near_camera_m=config.guided_near_camera_meters))`.
+- Set `self.candidate_selector` to that same `AgreementSelector` so the final decision
+  uses it. `self.sweep` keeps its own plain `CandidateSelector`.
+- Do not require `LOCAL_VLM_*` settings and do not compute the alternative heading.
+- `vlm` keeps today's behaviour, apart from the new near-camera default. Injected
+  planners/perceptions keep working.
+
+Tests in `tests/test_detector_dependencies.py`: guided+ocr builds without VLM
+settings and with no HTTP client; guided+vlm still requires both VLM settings; sweep
+is unchanged; invalid `GUIDED_PERCEPTION` raises.
+
+Update `.env.example` (new keys with one-line comments), the README guided section,
+and both flowcharts (`flowcharts/flowchart.mmd`, `flowcharts/flowchart_pt.mmd`):
+tiles → OCR → zoom → agreement.
+
+Commit: `feat(guided): run guided search with ocr perception by default`.
+
+**4b.** In `core/parsing.py` `parse_ocr_text`, before extracting numbers:
+- Return `[]` if the line contains 7 or more digits in total (phone numbers).
+- Remove Portuguese postal codes matching `\b\d{4}\s?-\s?\d{3}\b` from the text.
+
+This affects sweep too, so it is a separate commit. Tests in
+`tests/test_parsing.py`: `"912345678"`, `"Tel 912 345 678"`, `"1700-123 Lisboa"`,
+`"1700-123 Lisboa 12"` → `["12"]`. Existing door-number cases are unchanged.
+
+Commit: `fix(parsing): ignore phone numbers and postal codes`.
+
+### Task 5 — Capture tool for the evaluation set
+
+New module `core/capture.py`, CLI `python -m door_number_detector.core.capture`.
+It records each address once, with images and OCR, so strategies can be compared
+offline for free. Only the user runs it, on 402.
+
+Arguments:
+- `workbook` (xlsx, read with `read_excel_any`; needs `NOME_COMPLETO_PORTA`,
+  `LATITUDE`, `LONGITUDE`; optional `MANUAL_CATEGORY`).
+- `--output DIR` (required; refuse a path inside the git repository).
+- `--max-addresses N` (required, 1–200).
+- `--max-images-per-address` (default 40, 1–100).
+- `--confirm-spend`.
+
+Without `--confirm-spend`: build no Street View client and make no network calls.
+Print the number of rows to capture and the maximum cost
+(`rows × max images × 0.0064` EUR), then exit 0.
+
+With `--confirm-spend`, for each of the first N rows with valid coordinates:
+1. `resolve_camera`; skip with a count if `NoImageryAvailable`.
+2. Capture order, stopping at the per-address image cap:
+   - Main camera tiles from `initial_views` with an extended plan: offsets
+     `(0, -25, 25, -50, 50, -75, 75)`, pitch `0`. After each tile, run OCR,
+     `propose_regions` (limit 3), and fetch each `zoom_view`.
+   - `find_neighbor_cameras(max_probes=4)`; for the two nearest neighbours, tiles at
+     offsets `(0, -25, 25)` toward the target, each followed by its zooms.
+   - Main camera tiles at pitch `15` with the same offsets, with zooms.
+3. Save each image as PNG `cases/<case_id>/<n>.png`. Record a frame:
+   `camera` (`latitude`, `longitude`, `pano_id`, `road_heading`), `heading`, `pitch`,
+   `fov`, `image`, `ocr` (list of `text`, `confidence`, `box`), and for each proposed
+   region `crops: [{box, ocr}]`. The crop `box` is `crop_pixel_box` divided by the
+   image size, so replay rebuilds identical pixels.
+4. Case fields: `id` `c0001`, `c0002`, … in row order; `label` = registry number;
+   `category` = `MANUAL_CATEGORY` if it is a valid replay category, else `registry`;
+   use `uncertain` if the label does not parse to exactly one number;
+   `heading` = heading to target; `target_latitude`, `target_longitude`; `camera`;
+   `frames`; `neighbors` (camera records, possibly empty).
+5. After each case, rewrite `manifest.json` (`{"version": 1, "cases": [...]}`)
+   atomically (temporary file then replace). On restart, skip case IDs already in the
+   manifest.
+6. Log counts only. At the end print images fetched, estimated cost, cases, and skips.
+
+Tests in new `tests/test_capture.py`, with a fake fetcher returning synthetic PIL
+images and a fake OCR: no client is created without `--confirm-spend`; the image cap
+holds; resume skips captured cases; the output path inside the repo is refused; and a
+captured manifest replays via `replay.run_case(..., allow_image_files=True)` with
+`covered is True`.
+
+Commit: `feat(eval): add one-time evaluation capture tool`.
+
+### Task 6 — Replay support for OCR mode and tuning
+
+In `core/replay.py`:
+- `_camera` reads optional `road_heading`.
+- Accept category `registry`. Score it like `visible`. Report it separately.
+- CLI flags: `--perception {recorded,ocr}` (default `recorded`; `ocr` passes
+  `perception=None`), `--min-agreeing-views`, `--single-view-confidence`,
+  `--near-camera-meters`, `--tile-offsets` (comma list), `--tile-pitches`,
+  `--tile-fov`, `--max-regions-per-view`, `--view-tolerance-degrees` (default 0),
+  and `--summary-only`.
+- With `--perception ocr`, use `AgreementSelector` and a `SearchPlan` built from the
+  flags. `run_case` currently does `perception or scene`, so add an explicit mode
+  argument rather than relying on `None`. Record every effective setting, including the threshold, in
+  `configuration`.
+- `--view-tolerance-degrees T > 0`: when an exact view is missing, serve the captured
+  frame on the same camera with the same FOV whose heading and pitch are both within
+  `T` degrees. Pick the closest one. Otherwise it is missing, as now.
+- Summary per category: correct, wrong, abstained, wrong share of accepted, and
+  images p50/p90. `--summary-only` prints only `configuration` and `summary`.
+- Replay stays network-free.
+
+Tests in `tests/test_replay.py`: the `registry` category; OCR perception mode on a
+recorded manifest; tolerance hit and miss; `--summary-only` output has no `cases`.
+
+Update the README replay section. Commit: `feat(eval): tune ocr search via replay`.
+
+After Task 6, run the full checks and stop. Tell the user the branch is ready for
+the **USER** steps below. Prepare the source-only zip the same way as earlier 402
+deployments (see the runbook). Never include `.env`, `data/`, or models.
+
+## USER steps (402; the agent only writes the commands)
+
+| Step | What | Spend cap |
+|---|---|---|
+| U1 | Deploy the branch to 402. Run `tests/test_regions.py`, `test_capture.py`, `test_replay.py`, `test_guided.py`, and `test_candidate_selection.py` there. | None |
+| U2 | Prepare an approved narrow extract (follow the 401 rules: no broad scans). Put about 80 dev rows, including the 17 manually confirmed rows with `MANUAL_CATEGORY=visible`, in `dev.xlsx`. Put a **separate** set of about 50 fresh rows in `holdout.xlsx` and do not use it until U5. | None |
+| U3 | Run capture on `dev.xlsx`: first without `--confirm-spend` to see the cap, then with it. | ≤ 80 × 40 × 0.0064 = EUR 20.48 |
+| U4 | Tuning loop: the agent proposes replay commands (`--summary-only`). The user runs them and shares the summary JSON only. For each "wrong" against the registry, the user looks at the stored images and reports **counts** of registry errors versus detection errors. | None |
+| U5 | Freeze the commit and settings. Run the sweep and guided OCR live on `holdout.xlsx`. | Sweep ≤ 50 × 91 × 0.0064 = EUR 29.12; guided ≤ 50 × 12 × 0.0064 = EUR 3.84 |
+| U6 | The user decides whether guided OCR becomes the default. | None |
+
+Example command shape (one line, run from `C:\dnd\repo` so `.env` loads):
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.capture C:\dnd\eval\dev.xlsx --output C:\dnd\data\eval\dev-capture --max-addresses 80
+```
+
+### Tuning (U4) — agent guidance
+
+- Tune on the dev set only. Start with the defaults, then vary one knob at a time:
+  `tile_offsets`, `tile_pitches`, `near_camera_m`, `max_regions_per_view`,
+  `min_agreeing_views`, `single_view_confidence`, confidence threshold, `max_images`.
+- Choose the setting with the most correct answers among those whose wrong share of
+  accepted answers is at most 5% (registry errors confirmed by the user are not
+  counted as wrong), and whose median images per address is at most 15.
+- Write the chosen defaults into `SearchPlan` and `Config`, with tests, in one commit:
+  `chore(guided): set tuned ocr search defaults`. Record the dev summary (aggregates
+  only) in the runbook.
+
+### Pass criteria for U5 (agree with the user before U5)
+
+On the holdout, guided OCR passes if all of these hold:
+1. Correct answers ≥ the sweep's.
+2. Wrong accepted answers ≤ the sweep's, and ≤ 5% of guided's accepted answers.
+3. Median images per address ≤ 15.
+4. 95th-percentile detector time per address ≤ 120 s on 402.
+
+## Out of scope for this plan
+
+- Verification mode (registry-assisted). It needs a new outcome and CSV/database
+  fields, so it gets its own spec after U6.
+- Any VLM change or removal; model downloads.
+- Street-level batching, image caching between addresses, odd/even inference.
+- PaddleOCR model or parameter upgrades. Do these later, offline, on the stored
+  dev images, as a separate plan.
+- Changing the default `DETECTION_STRATEGY`. That is U6's decision.

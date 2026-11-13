@@ -10,8 +10,24 @@ flowchart TD
     H -->|No: ZERO_RESULTS| I["Outcome: no imagery"]
     H -->|"Yes, or lookup failed (use the coordinate)"| STR{"Detection strategy?"}
     STR -->|Sweep (default)| J["Sweep heading offsets, pitch, and FOV"]
-    STR -->|Opt-in guided| GW["Start guided wide view"]
-    GW --> K
+    STR -->|Opt-in guided| GW["Application-owned queue: wide views, zooms, nearby panoramas, short fallback"]
+    GW --> GB{"Untried view and image/move budget available?"}
+    GB -->|No| GE{"Any usable guided image?"}
+    GE -->|No| N
+    GE -->|Yes| R
+    GB -->|Yes| GI["Fetch unique view; count attempted image request"]
+    GI --> GU{"Usable image?"}
+    GU -->|No| GW
+    GU -->|Yes| GO["Run PaddleOCR; retain all observations and candidate provenance"]
+    GO --> GF{"Accepted clean OCR candidate?"}
+    GF -->|Yes| R
+    GF -->|No| GP["Bounded local perception: plaque boxes only; discover bounded neighbors"]
+    GP --> GC["OCR up to three local padded crops; preserve plaque corners"]
+    GC --> GCF{"Accepted OCR candidate?"}
+    GCF -->|Yes| R
+    GCF -->|No| GT["Optional crop transcription: diagnostic agreement only"]
+    GT --> GV["Queue targeted zooms and unseen neighbors; re-aim after moves; enforce all ceilings"]
+    GV --> GW
     J --> K["Fetch image from the resolved camera"]
     K --> L{"Usable image?"}
     L -->|No| M{"More sweep attempts?"}
@@ -24,11 +40,6 @@ flowchart TD
     P --> Q{"Best candidate clean and at or above threshold?"}
     Q -->|"No, or a year/watermark fragment"| M
     Q -->|Yes: stop early| R["Candidate selection: rank by confidence, votes, length; swap suspicious numbers"]
-    O --> GP["Local planner selects one bounded action using image and OCR evidence"]
-    GP --> GA{"Guided action?"}
-    GA -->|Aim or zoom| GV["Validate settings, deduplicate view, reserve image/model budgets"] --> K
-    GA -->|Move panorama| GN["Select only a bounded, nearby, unseen metadata-discovered panorama"] --> GW
-    GA -->|Candidate, stop, or ceiling| R
     R --> R2{"Winner at or above threshold?"}
     R2 -->|Yes| R3["Outcome: found"]
     R2 -->|No| R4["Outcome: low confidence"]
@@ -38,6 +49,8 @@ flowchart TD
     R4 --> S
     J -.->|Cancel requested| CA["Outcome: cancelled"]
     J -.->|Unexpected error| FA["Outcome: failed"]
+    GW -.->|Cancel requested| CA
+    GP -.->|Transport or schema error| FA
     CA --> S
     FA --> S
     S --> SC{"Cancelled?"}

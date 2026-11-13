@@ -10,8 +10,24 @@ flowchart TD
     H -->|Não: ZERO_RESULTS| I["Resultado: sem imagens"]
     H -->|"Sim, ou consulta falhou (usar a coordenada)"| STR{"Estratégia de deteção?"}
     STR -->|Varrimento (predefinido)| J["Percorrer direções, inclinações e FOV"]
-    STR -->|Guiada, opcional| GW["Iniciar vista ampla guiada"]
-    GW --> K
+    STR -->|Guiada, opcional| GW["Fila da aplicação: vistas amplas, ampliações, panoramas próximos e alternativas limitadas"]
+    GW --> GB{"Vista nova e limites de imagens/movimentos disponíveis?"}
+    GB -->|Não| GE{"Alguma imagem guiada utilizável?"}
+    GE -->|Não| N
+    GE -->|Sim| R
+    GB -->|Sim| GI["Obter vista única; contar tentativa de imagem"]
+    GI --> GU{"Imagem utilizável?"}
+    GU -->|Não| GW
+    GU -->|Sim| GO["Executar PaddleOCR; reter observações e origem dos candidatos"]
+    GO --> GF{"Candidato OCR limpo e aceite?"}
+    GF -->|Sim| R
+    GF -->|Não| GP["Perceção local limitada: apenas caixas de placas; descobrir panoramas próximos"]
+    GP --> GC["OCR em até três recortes locais com margem; preservar cantos das placas"]
+    GC --> GCF{"Candidato OCR aceite?"}
+    GCF -->|Sim| R
+    GCF -->|Não| GT["Transcrição opcional do recorte: concordância apenas para diagnóstico"]
+    GT --> GV["Enfileirar ampliações e panoramas novos; recalcular direção e aplicar limites"]
+    GV --> GW
     J --> K["Obter imagem a partir da câmara resolvida"]
     K --> L{"Imagem utilizável?"}
     L -->|Não| M{"Há mais tentativas?"}
@@ -24,11 +40,6 @@ flowchart TD
     P --> Q{"Melhor candidato limpo e acima do limiar?"}
     Q -->|"Não, ou fragmento de ano/marca de água"| M
     Q -->|Sim: paragem antecipada| R["Seleção de candidatos: ordenar por confiança, votos, comprimento; substituir números suspeitos"]
-    O --> GP["Planeador local escolhe uma ação limitada usando a imagem e evidência OCR"]
-    GP --> GA{"Ação guiada?"}
-    GA -->|Orientar ou ampliar| GV["Validar parâmetros, evitar vistas repetidas e reservar limites"] --> K
-    GA -->|Mudar de panorama| GN["Escolher apenas panorama próximo, não visitado e descoberto por metadados"] --> GW
-    GA -->|Candidato, paragem ou limite| R
     R --> R2{"Vencedor acima do limiar?"}
     R2 -->|Sim| R3["Resultado: encontrado"]
     R2 -->|Não| R4["Resultado: confiança baixa"]
@@ -38,6 +49,8 @@ flowchart TD
     R4 --> S
     J -.->|Cancelamento pedido| CA["Resultado: cancelado"]
     J -.->|Erro inesperado| FA["Resultado: falhou"]
+    GW -.->|Cancelamento pedido| CA
+    GP -.->|Erro de transporte ou esquema| FA
     CA --> S
     FA --> S
     S --> SC{"Cancelado?"}

@@ -62,7 +62,19 @@ SRC_DB_DATABASE=GEO_DB
 SRC_DB_TRUSTED=True
 ~~~
 
-Guided detection is experimental and remains opt-in. `DETECTION_STRATEGY=sweep` is the default. To try guided mode, first get approval for a local vision service, then set `DETECTION_STRATEGY=guided`, `LOCAL_VLM_CHAT_URL`, and `LOCAL_VLM_MODEL`. The service URL must be an HTTP loopback OpenAI-compatible chat-completions endpoint; hosted endpoints and redirects are rejected, and proxy environment settings are not used for model requests. The default per-address ceilings are 12 image calls, 16 model calls, 2 panorama moves, and 8 nearby-panorama metadata discoveries. The default close-camera threshold is 2 m. Override these values with the `GUIDED_*` settings. Cancellation closes the local HTTP request, but the model runtime may continue inference after it receives the disconnect. No automatic sweep fallback occurs on guided errors. Guided accuracy and savings have not yet been evaluated on a labelled sample, and terminal no-building stops remain disabled.
+Guided detection is experimental and remains opt-in. `DETECTION_STRATEGY=sweep` is the default. **Live guided experiments are paused as of 2026-11-13 after a failed accuracy checkpoint.** The original model-directed pilot matched 0/17 manually labelled examples versus sweep's 4/17. Across staged v3/v4 checks, the application-controlled redesign recovered only 1/4 of those historical sweep successes. On the other three, all 36 localization calls returned zero usable regions; no crop or targeted zoom was reached. The full fixed-version cohort and a fresh holdout have not been evaluated. Do not treat passing tests or lower image use as evidence of adequate detection. See the [pause record and handoff](docs/agents/local-vlm-402-runbook.md#pause-decision-and-handoff-2026-11-13) for implementation, deployments, measured costs/timing, evidence gaps and prerequisites to resume. The setup instructions below are reference material, not a recommendation to restart paid tests.
+
+To try guided mode, first get approval for a local vision service, then set `DETECTION_STRATEGY=guided`, `LOCAL_VLM_CHAT_URL`, and `LOCAL_VLM_MODEL`. Use a separate port from the web server, for example `http://127.0.0.1:8081/v1/chat/completions`. The service URL must be an HTTP loopback OpenAI-compatible chat-completions endpoint; hosted endpoints and redirects are rejected, and proxy environment settings are not used for model requests.
+
+The application collects OCR candidates from every fetched view and owns the search queue. The model only locates up to three plaque regions or transcribes one crop; it cannot select search actions, discard candidates, or stop the search. Local padded crops are OCR'd before buying a targeted zoom. Crop OCR preserves plaque corners rather than applying the full-frame watermark mask. Each camera's queued views are processed before moving away, avoiding silently abandoned fallback views. Close cameras start with two opposed wide views before bounded neighboring panoramas; other cameras also receive a short deterministic fallback. Every move recomputes the target heading. Duplicate views are skipped. All work remains inside the same budgets; the full sweep is never invoked automatically.
+
+Guided diagnostics log per-view OCR/number observation counts, localization region counts and elapsed model time, crop OCR counts, and aggregate reader agreement. These diagnostics omit OCR/model text, images, and location coordinates. Use them to distinguish empty localization from crop-reading failures before authorizing another paid run.
+
+The default per-address ceilings remain 12 image attempts, 16 model attempts (localization and transcription combined), 2 panorama moves, and 8 nearby-panorama metadata requests. The default close-camera threshold is 2 m. Override these values with `GUIDED_*`. Failed requests count toward their ceilings. No total address deadline is imposed. Cancellation closes the local HTTP request; backend cancellation still depends on the runtime. Inference/schema errors retain controlled failure outcomes rather than triggering paid fallback.
+
+`CandidateSelector` and `CONFIDENCE_THRESHOLD` remain the acceptance gate. Multiple crops of the same view cannot create extra votes for the same number. OCR/VLM agreement is diagnostic only: it does not raise confidence or permit below-threshold acceptance, and VLM-only text is never a found result. Terminal no-building stops remain disabled.
+
+For localization, the adapter letterboxes the source onto a fixed 896x896 canvas, preserving aspect ratio, and requests pixel `[left, top, right, bottom]` boxes. It removes padding and maps boxes back to normalized source coordinates before cropping or aiming. Padding-only boxes are ignored; partial boxes are clipped to image content. This addresses the observed Qwen2.5-VL/llama.cpp resize mismatch: a 640x640 input produced boxes corresponding to an internally resized 896x896 image. Keep the qualified runtime settings `--image-min-tokens 1024 --image-max-tokens 1280`; another model, runtime, or token configuration must pass a known-box localization test before use. Crop transcription keeps its original input dimensions.
 
 ODBC Driver 18 encrypts connections and rejects self-signed server certificates. Prefer installing the issuing CA; for an internal server you trust, set `SRC_DB_TRUST_SERVER_CERTIFICATE=True` (optionally `SRC_DB_ENCRYPT=True|False`). Both are unset by default, which keeps the driver defaults.
 
@@ -141,6 +153,8 @@ Supported sources:
 - `SOURCE=sqlserver` — queries SQL Server by `localidade`, `freguesia`, `concelho`, or `rua`
 - `SOURCE=excel` — processes an Excel file with columns `NOME_COMPLETO_PORTA`, `LATITUDE`, `LONGITUDE`
 
+Excel door-number labels are read as text, and batch iteration preserves column types. A numeric cell containing `275` must not become `275.0` merely because its row contains floating-point coordinates. Text labels retain leading zeros and literal punctuation; the comparison does not silently equate an explicit text label `275.0` with `275`. Keep lettered labels as text in the source workbook.
+
 To resume an interrupted CLI run, set `RESUME_CSV` to the previous output CSV. Its rows are copied into the new CSV and source rows with the same coordinates are skipped. Resume compares latitude/longitude only, so it is suitable for this POC but not a durable source-row identity. The web interface always starts a fresh run.
 
 The CLI writes CSV and metrics files under `APP_DATA_DIR/outputs`. Web uploads are temporary and removed after the batch ends; completed CSV/metrics and the SQLite database (`APP_DATA_DIR/door_detector.db` unless `DATABASE_PATH` is set) are retained.
@@ -185,6 +199,43 @@ To inspect an existing CSV without starting the server, open `src/door_number_de
 
 ---
 
+## Offline guided replay
+
+Run the application-controlled search without a Google key, database, model, or network access using a local version-1 JSON manifest:
+
+~~~sh
+PYTHONPATH=src uv run --locked --no-sync python -m door_number_detector.core.replay data/compare/replay.json --confidence-threshold 99
+~~~
+
+Minimal synthetic manifest (coordinates below are synthetic):
+
+~~~json
+{
+	"version": 1,
+	"cases": [{
+		"id": "synthetic_62",
+		"category": "visible",
+		"label": "62",
+		"camera": {"latitude": 0, "longitude": 0},
+		"heading": 90,
+		"frames": [{
+			"heading": 90,
+			"ocr": [{"text": "62", "confidence": 0.99, "box": [0.2, 0.2, 0.3, 0.3]}]
+		}]
+	}]
+}
+~~~
+
+- Frames identify `heading`, optional `pitch` (default 0), `fov` (default 90), optional `camera`, and recorded `ocr`. Synthetic images default to 100x100; set `size` explicitly when needed. Cameras may carry `pano_id`; supply explicit `neighbors` (including an empty list) for metadata replay. Case-level `target_latitude`, `target_longitude`, and `alternative_heading` exercise close-camera geometry.
+- When localization is needed, supply `regions`: normalized `[left, top, width, height]` boxes. Each `crops` entry supplies the actual padded normalized `box`, recorded `ocr`, and `transcription` (string or null). The app pads each region by 10% per side and rounds outward to pixels. OCR confidence is 0 to 1. OCR boxes are relative to the frame or crop being read. Recorded crop pixels must be unambiguous.
+- Categories are `visible`, `uncertain`, `no_number_visible`, and `no_building`. Visible cases require a manual `label`; labels are withheld from perception. Do not substitute source expectations for confirmed visual labels. Uncertain and no-number-visible cases are not counted as known-number misses; accepted results on labelled no-building cases are reported separately.
+- Missing views, crops, OCR, regions, transcriptions, or neighbor discovery are coverage gaps, not accuracy misses. The command exits 2 for incomplete coverage. Logical image/model attempts are reported separately from billed image calls, which are always zero. Default recorded-replay timings are harness timings, not inference benchmarks.
+- `--max-images`, `--max-model-calls`, `--max-panorama-moves`, and `--max-metadata-discoveries` reproduce a bounded configuration. Output includes effective limits, confidence threshold, covered-case counts, correctness, wrong answers, abstentions, crop agreement, and timing.
+- Real image files require `--allow-image-files` and an `image` path relative to the manifest directory. Resolve Google storage/cropping/retention terms and company permissions first. This tool does not create an image cache or grant permission to retain imagery. Keep private manifests and images under ignored local data, never in Git.
+- `--pixel-ocr` reruns PaddleOCR on pixels; ensure its models are already cached for offline operation. For explicit local-model evaluation add both `--model-url http://127.0.0.1:8081/v1/chat/completions` and `--model <approved-model>`. That makes loopback model calls only, never Street View calls. New model-selected crops need recorded OCR coverage or `--pixel-ocr`. Pin runtime/model/projector revisions and benchmark models sequentially on 402; measure peak host/Python/OCR/VLM memory separately.
+
+Keep the 17 pilot rows as a regression set. A fresh, street/panorama-separated holdout, reviewed image permissions, an approved spend limit, wrong-number rate no worse than sweep, match rate at least sweep, and clearly lower image use are prerequisites to rollout. Production also requires representative resource/cancellation tests on 402. No-building and below-threshold agreement acceptance are not enabled by this implementation.
+
 ## Project structure
 
 ~~~
@@ -201,6 +252,7 @@ To inspect an existing CSV without starting the server, open `src/door_number_de
 │   │   ├── batch.py              # Shared CSV/resume/detection orchestration
 │   │   ├── candidate_selection.py # Shared candidate ranking and selection policy
 │   │   ├── config.py             # Environment configuration
+│   │   ├── controlled.py         # Application-owned guided search and evidence
 │   │   ├── database.py           # SQLite result persistence
 │   │   ├── detector.py           # Detection coordinator
 │   │   ├── guided.py             # Bounded opt-in guided search and local planner adapter
@@ -210,7 +262,9 @@ To inspect an existing CSV without starting the server, open `src/door_number_de
 │   │   ├── ocr.py                # PaddleOCR candidates and guided OCR geometry observations
 │   │   ├── outcomes.py           # Outcome mapping for CSV, database, and metrics
 │   │   ├── parsing.py            # OCR text parsing
+│   │   ├── perception.py         # Narrow loopback plaque localization/transcription
 │   │   ├── redaction.py          # API-key redaction helper
+│   │   ├── replay.py             # Offline search replay with explicit coverage
 │   │   ├── sweep.py              # Street View image sweep
 │   │   └── sources/              # Excel and SQL Server adapters
 │   └── web/
