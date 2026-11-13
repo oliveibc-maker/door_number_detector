@@ -486,7 +486,7 @@ Then pick the branch below from the summary:
 | Wrong answers are `suffix` | Fix how letters attach in zoom crops and region merging. Add parsing tests. |
 | Wrong answers are `other` and single-view | Keep `single_view_confidence=off` only if it reduces wrong answers without unacceptable loss of correct answers. |
 
-### Step N2b — Replay the full captured view budget (USER, no spend)
+### Step N2b — Replay the full captured view budget (USER, no spend, DONE)
 
 The 12-image search leaves two labels unreached even though they appear in the
 stored capture. Replay up to the capture cap with the wide offsets and
@@ -502,6 +502,28 @@ the next experiment is search ordering/coverage within the existing captured
 views. If it does not, OCR/capture coverage is dominant; do not keep increasing
 budgets or lower the confidence threshold. PaddleOCR tuning remains a separate
 offline plan on the approved stored images.
+
+Result: 16/17 covered (also with a 1° view tolerance). On the covered cases,
+answers were unchanged (3 correct, 1 wrong) while images rose to p50 18 and p90
+33. OCR/capture coverage is dominant. Search tuning stops here; keep the
+12-image budget.
+
+### Decision after N2b (2026-11-13)
+
+- Don't freeze settings, change defaults, add a camera gate or heading gate, or
+  run U5. The best dev setting is wide offsets with single-view acceptance at 99
+  (4 correct, 1 wrong out of 17). That is only a candidate.
+- c0006 is the only remaining wrong answer. It is read in two views of one camera
+  at the target heading. It may be a registry error, but no gate separates it
+  from the correct answers on this set.
+- Next work, in order:
+  1. **Offline OCR coverage plan (no spend).** Write a separate plan for
+     PaddleOCR on the stored dev images. Add replay flags for OCR parameters
+     (upscale factor, `det_db_thresh`, `det_db_box_thresh`, crop padding,
+     zoom FOV) and measure `label_in_capture` with `--pixel-ocr`. Success means
+     more labels read in the capture without new wrong answers.
+  2. **N3 larger dev set (needs approved `ID_RUA` values, ≤ EUR 51.20).** It is
+     still needed for the 5% gate, whatever the OCR plan finds.
 
 ### Step N3 — A larger dev set and the holdout (USER, needs approval)
 

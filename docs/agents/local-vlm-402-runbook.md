@@ -309,6 +309,20 @@ Next, run the free full-capture replay in the discovery plan to see whether
 additional recorded views find labels missed by the 12-image search. Do not spend
 more Street View calls or run the holdout.
 
+### N2b full-capture replay (2026-11-13)
+
+Wide offsets, single-view acceptance off, and a 40-image budget covered 16/17
+cases; a 1° view tolerance gave the identical result. The uncovered case asks for
+views the capture never fetched, and it is one of the two "label in capture but
+not in search" cases. On the 16 covered cases, the larger budget changed nothing:
+3 correct, 1 wrong (c0006), label found by search in 5 cases, the other
+capture-only label still not reached. Images rose from p50/p90 12/12 to 18/33.
+
+Conclusion: the image budget and search order are not the lever on this set.
+In 9–10 of 17 addresses, PaddleOCR never reads the label in any of the ~30
+captured frames and crops. OCR/capture coverage is the main limit. Stop search
+tuning; keep the 12-image budget.
+
 Decision: don't freeze settings, don't change defaults, and don't run the U5
 holdout. Next steps are in the "Status after N2 diagnostics" section of
 `docs/agents/discovery-search-plan.md`.
