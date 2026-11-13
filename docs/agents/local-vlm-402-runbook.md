@@ -69,6 +69,7 @@ Local bundles remain under ignored `data/compare/`; they are not committed.
 | v3 | Fixed discarded panorama-local views and added safe diagnostics. One historical sweep success was recognized; a separate label-formatting defect falsely marked MATCH as NO. |
 | v4 | Fixed Excel/batch label coercion. Offline comparison confirmed that v3 prediction as a true match. v4 was extracted on 402; its 19 batch and 8 source tests passed there. The three remaining known-success rows subsequently all missed. |
 | OCR discovery, `door-number-detector-ocr-discovery-20261113.tar.gz` | Source of `feat/ocr-discovery-search` at `1f46f78` (OCR tiles and zooms, agreement acceptance, capture and replay tools; no VLM needed). Built with `git archive` from tracked files only, so it has no `.env`, `data/`, models or bytecode. SHA-256 `f8645371350f6af8e1ff12bb8e89953f33a015b8408f07ff5d96c283d166e203`. Extracted on 402; the 113 tests in the regions, controlled OCR, capture, replay, guided and candidate-selection files passed there. |
+| OCR discovery v2, `door-number-detector-ocr-discovery-20261113-v2.tar.gz` | Source at `45c1653`: adds replay `--diagnostics` (count-only) and `--single-view-confidence off` / `GUIDED_SINGLE_VIEW_CONFIDENCE=off`. Built the same way. SHA-256 `98bff2dce997643db66a226a773fcdb6393aa8743d3e9cdf1d6e32fe1afc581d`. Not yet extracted on 402. |
 
 The actual smoke-test service used `http://127.0.0.1:8080` with the web server kept
 out of that port. The corporate HTTPS proxy is for Google requests only; local
