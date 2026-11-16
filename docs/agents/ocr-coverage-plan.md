@@ -160,6 +160,34 @@ plan), neighboring panoramas (needs another approved spend decision), or a large
 dev set to test whether these patterns generalize. The grid does not prove that
 the labels are physically unreadable to a person or to another recognizer.
 
+Measured 2026-11-16 on the grid (10 cases, 210 images): limit 1280 read 0/10
+labels (2 cases with a distractor at 99%, none repeated); limit 1280 plus lower
+thresholds read 0/10 (1 distractor case). Both are worse than the default's 1/10.
+
+## Decision (2026-11-16)
+
+**Stop PaddleOCR parameter tuning. Keep the production OCR defaults.**
+
+- No setting raised `label_read` on the dev capture (7/17 throughout).
+- The 1280 limit raised dev labels at 99% from 4 to 6, but lost the only grid
+  read and raised single-image distractors. The evidence is mixed on 17 rows, so
+  Step O3 (wiring settings into the guided path) is not started.
+- The FOV 15 grid (EUR 1.344) lifted the any-confidence ceiling from 7/17 to
+  8/17 and gave no 99% reads. An OCR-independent zoom sweep is not justified.
+
+With PaddleOCR 2.7 on these images, about 7–8 of 17 confirmed-visible labels
+are readable at all, and the guided search already finds 4 of them correctly.
+The remaining options each need a user decision:
+
+1. **Larger dev set (N3).** About 200 rows, ≤ EUR 51.20, needs approved
+   `ID_RUA` values. It tests whether the 17-row patterns generalize, gives the
+   sample size the 5% gate needs, and provides images for option 2.
+2. **Different recognizer (new plan).** Evaluate another OCR model offline on
+   the 720 stored images with `ocr_eval`. Needs a dependency change and model
+   files transferred to 402.
+3. **Neighbouring panoramas for unread cases.** Another paid capture; only
+   worth it if option 1 shows many addresses fail from the main camera.
+
 ## Decision rule
 
 Pick the setting with the most `label_at_threshold_2plus`, then `label_read`,

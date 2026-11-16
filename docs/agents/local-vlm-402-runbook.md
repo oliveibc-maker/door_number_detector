@@ -108,6 +108,12 @@ If neither finds more labels, stop OCR parameter tuning. A different recognizer
 or neighboring panoramas would need a separate plan; the grid does not establish
 human-level illegibility.
 
+Grid follow-up (2026-11-16, free): limit 1280 read 0/10 labels; limit 1280 with
+lower thresholds also 0/10. OCR parameter tuning is stopped and production OCR
+defaults are unchanged. Next options (larger dev set, different recognizer,
+neighbouring panoramas) each need a user decision; see the "Decision" section of
+`ocr-coverage-plan.md`.
+
 The actual smoke-test service used `http://127.0.0.1:8080` with the web server kept
 out of that port. The corporate HTTPS proxy is for Google requests only; local
 model transport deliberately ignores proxy environment variables. A refusal on
