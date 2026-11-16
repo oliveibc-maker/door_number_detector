@@ -27,17 +27,7 @@ def _odbc_value(value: str) -> str:
     return "{" + str(value).replace("}", "}}") + "}"
 
 
-def query_sqlserver(
-    filter_by: SourceFilter,
-    filter_value: str,
-    config: Config,
-) -> pd.DataFrame:
-    import pandas as pd
-
-    if filter_by not in FILTER_COLUMNS:
-        raise ValueError(f"filter_by must be one of {list(FILTER_COLUMNS)}, got '{filter_by}'")
-
-    column = FILTER_COLUMNS[filter_by]
+def connect_sqlserver(config: Config, *, timeout: int = 10):
     import pyodbc
 
     connection_string = (
@@ -55,9 +45,32 @@ def query_sqlserver(
         connection_string += f"Encrypt={config.src_db_encrypt};"
     if config.src_db_trust_server_certificate:
         connection_string += f"TrustServerCertificate={config.src_db_trust_server_certificate};"
+    connection = pyodbc.connect(connection_string, timeout=timeout)
+    connection.timeout = timeout
+    return connection
 
+
+def query_sqlserver(
+    filter_by: SourceFilter,
+    filter_value: str,
+    config: Config,
+    *,
+    row_limit: int | None = None,
+    connection=None,
+) -> pd.DataFrame:
+    import pandas as pd
+
+    if filter_by not in FILTER_COLUMNS:
+        raise ValueError(f"filter_by must be one of {list(FILTER_COLUMNS)}, got '{filter_by}'")
+    if row_limit is not None and (
+        isinstance(row_limit, bool) or not isinstance(row_limit, int) or not 1 <= row_limit <= 1000
+    ):
+        raise ValueError("row_limit must be an integer in [1, 1000]")
+
+    column = FILTER_COLUMNS[filter_by]
+    top = "TOP (?) " if row_limit is not None else ""
     query = f"""
-        SELECT
+        SELECT {top}
             NOME_COMPLETO_PORTA,
             LAT  AS LATITUDE,
             LON  AS LONGITUDE
@@ -72,11 +85,15 @@ def query_sqlserver(
         "Connecting to source database %s / %s", config.src_db_server, config.src_db_database
     )
     logger.info("Querying source rows by %s", column)
-    connection = pyodbc.connect(connection_string, timeout=30)
+    owns_connection = connection is None
+    if connection is None:
+        connection = connect_sqlserver(config, timeout=10)
     try:
-        dataframe = pd.read_sql(query, connection, params=[filter_value])
+        params = [filter_value] if row_limit is None else [row_limit, filter_value]
+        dataframe = pd.read_sql(query, connection, params=params)
     finally:
-        connection.close()
+        if owns_connection:
+            connection.close()
 
     if dataframe.empty:
         raise ValueError(f"No rows found for {column} = '{filter_value}'")

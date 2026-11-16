@@ -116,6 +116,35 @@ class SqlServerSourceTests(unittest.TestCase):
         self.assertIn("Encrypt=yes;", connection_string)
         self.assertIn("TrustServerCertificate=yes;", connection_string)
 
+    def test_row_limit_is_parameterized_and_invalid_limits_are_rejected(self):
+        connection = Mock()
+        pyodbc_module = types.ModuleType("pyodbc")
+        pyodbc_module.connect = Mock(return_value=connection)
+        config = types.SimpleNamespace(
+            src_db_trusted=True,
+            src_db_driver="ODBC Driver 18 for SQL Server",
+            src_db_server="db.example",
+            src_db_database="GEO_DB",
+            src_db_user="",
+            src_db_password="",
+            src_db_encrypt=None,
+            src_db_trust_server_certificate=None,
+        )
+        dataframe = pd.DataFrame(
+            {"NOME_COMPLETO_PORTA": ["12"], "LATITUDE": [41.2], "LONGITUDE": [-8.6]}
+        )
+        with (
+            patch.dict(sys.modules, {"pyodbc": pyodbc_module}),
+            patch("pandas.read_sql", return_value=dataframe) as read_sql,
+        ):
+            query_sqlserver("rua", "17", config, row_limit=100)
+
+        self.assertIn("SELECT TOP (?)", read_sql.call_args.args[0])
+        self.assertEqual(read_sql.call_args.kwargs["params"], [100, "17"])
+        self.assertTrue(connection.close.called)
+        with self.assertRaisesRegex(ValueError, "row_limit"):
+            query_sqlserver("rua", "17", config, row_limit=1001)
+
     @patch("door_number_detector.core.config.load_dotenv")
     def test_tls_settings_parse_environment_values(self, _load_dotenv):
         with patch.dict(

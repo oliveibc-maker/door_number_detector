@@ -1,11 +1,13 @@
-"""Build dev and holdout evaluation workbooks from approved street IDs.
+"""Build dev and holdout workbooks using explicit or automatic street selection.
 
-One parameterized query per approved ID_RUA (the app's own per-street source query);
-no broad scans. Without --confirm-query nothing is queried. Prints counts only.
+Automatic mode requires an unfiltered leading ID_RUA index, uses bounded key-range
+seeks, and fetches at most 100 rows per selected street. Without --confirm-query
+nothing is queried. Prints counts only.
 """
 
 import argparse
 import json
+import random
 from pathlib import Path
 
 import pandas as pd
@@ -14,10 +16,15 @@ from door_number_detector.core.capture import _outside_repository
 from door_number_detector.core.config import Config
 from door_number_detector.core.parsing import parse_ocr_text
 from door_number_detector.core.sources import query_sqlserver, read_excel_any
+from door_number_detector.core.sources.sqlserver import connect_sqlserver
 
 MAX_STREETS = 60
 MAX_DEV_ROWS = 200
 MAX_HOLDOUT_ROWS = 100
+AUTO_DEV_STREETS = 50
+AUTO_HOLDOUT_STREETS = 10
+AUTO_TARGET_SEEKS = 300
+MAX_SOURCE_ROWS_PER_STREET = 100
 _COLUMNS = ["ID_RUA", "NOME_COMPLETO_PORTA", "LATITUDE", "LONGITUDE", "MANUAL_CATEGORY"]
 
 
@@ -30,6 +37,76 @@ def _street_ids(value):
 
 def _single_number(label) -> bool:
     return not pd.isna(label) and len(parse_ocr_text(str(label))) == 1
+
+
+def _street_number(value) -> int:
+    number = int(value)
+    if str(value).strip() not in {str(number), f"{number}.0"}:
+        raise ValueError("base workbook contains a non-integer ID_RUA")
+    return number
+
+
+def discover_indexed_streets(connection, *, excluded_ids, count, seed=0):
+    """Select streets through bounded seeks on a verified leading ID_RUA index."""
+    cursor = connection.cursor()
+    cursor.timeout = 10
+    cursor.execute("SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;")
+    cursor.execute(
+        """
+        SELECT TOP (1) t.name
+        FROM sys.indexes AS ix
+        JOIN sys.index_columns AS ic
+          ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id
+        JOIN sys.columns AS col
+          ON col.object_id = ic.object_id AND col.column_id = ic.column_id
+        JOIN sys.types AS t ON t.user_type_id = col.user_type_id
+        WHERE ix.object_id = OBJECT_ID(N'SGM.SGM_PORTA')
+          AND ix.is_disabled = 0 AND ix.has_filter = 0
+          AND ic.key_ordinal = 1 AND ic.is_included_column = 0
+          AND col.name = N'ID_RUA'
+        """
+    )
+    metadata = cursor.fetchone()
+    if metadata is None or metadata[0] not in {"int", "bigint", "smallint", "tinyint"}:
+        raise ValueError("automatic selection requires an indexed integer ID_RUA column")
+    cursor.execute(
+        "SELECT MIN(ID_RUA), MAX(ID_RUA) FROM [GEO_DB].[SGM].[SGM_PORTA] WHERE ID_RUA IS NOT NULL"
+    )
+    bounds = cursor.fetchone()
+    if bounds is None or bounds[0] is None or bounds[1] is None:
+        raise ValueError("no street ID range is available")
+    minimum, maximum = int(bounds[0]), int(bounds[1])
+    if maximum <= minimum:
+        raise ValueError("street ID range is too small for sampling")
+
+    randomizer = random.Random(seed)
+    targets = [randomizer.randint(minimum, maximum) for _ in range(AUTO_TARGET_SEEKS)]
+    excluded = {_street_number(value) for value in excluded_ids}
+    excluded_parameters = ", ".join("?" for _ in excluded)
+    excluded_clause = f"AND p.ID_RUA NOT IN ({excluded_parameters})" if excluded else ""
+    target_values = ", ".join("(?)" for _ in targets)
+    query = f"""
+        WITH targets(target_id) AS (SELECT value FROM (VALUES {target_values}) AS v(value))
+        SELECT DISTINCT picked.ID_RUA
+        FROM targets AS target
+        CROSS APPLY (
+            SELECT TOP (1) p.ID_RUA
+            FROM [GEO_DB].[SGM].[SGM_PORTA] AS p
+            WHERE p.ID_RUA >= target.target_id AND p.ID_RUA <= ?
+              {excluded_clause}
+              AND p.LAT IS NOT NULL AND p.LON IS NOT NULL
+              AND p.ESTADO_PORTA NOT IN (N'Sinónimo', N'Apagado')
+            GROUP BY p.ID_RUA
+            ORDER BY p.ID_RUA
+        ) AS picked
+        OPTION (LOOP JOIN, MAXDOP 1)
+    """
+    cursor.execute(query, [*targets, maximum, *sorted(excluded)])
+    streets = sorted({int(row[0]) for row in cursor.fetchall()} - excluded)
+    randomizer.shuffle(streets)
+    if len(streets) < count:
+        raise ValueError("bounded indexed selection found too few distinct streets")
+    return [str(street) for street in streets[:count]]
 
 
 def _street_rows(streets, *, query, rows_per_street, seed, counts):
@@ -85,8 +162,10 @@ def build_workbooks(
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-dev", type=Path, required=True)
-    parser.add_argument("--dev-streets", type=_street_ids, required=True)
-    parser.add_argument("--holdout-streets", type=_street_ids, required=True)
+    street_mode = parser.add_mutually_exclusive_group(required=True)
+    street_mode.add_argument("--dev-streets", type=_street_ids)
+    street_mode.add_argument("--auto-streets", action="store_true")
+    parser.add_argument("--holdout-streets", type=_street_ids)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--rows-per-street", type=int, default=5)
     parser.add_argument("--seed", type=int, default=0)
@@ -94,21 +173,38 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.rows_per_street <= 20:
         parser.error("--rows-per-street must be between 1 and 20")
-    if len(args.dev_streets) + len(args.holdout_streets) > MAX_STREETS:
+    if args.auto_streets and args.holdout_streets is not None:
+        parser.error("--holdout-streets is not used with --auto-streets")
+    if not args.auto_streets and args.holdout_streets is None:
+        parser.error("--holdout-streets is required with --dev-streets")
+    if not args.auto_streets and len(args.dev_streets) + len(args.holdout_streets) > MAX_STREETS:
         parser.error(f"at most {MAX_STREETS} streets in total")
     try:
         output_dir = _outside_repository(args.output_dir)
+        if output_dir == args.base_dev.expanduser().resolve().parent:
+            raise ValueError("output directory must differ from the base workbook directory")
+        if (output_dir / "dev.xlsx").exists() or (output_dir / "holdout.xlsx").exists():
+            raise ValueError("output workbooks already exist")
         base = read_excel_any(args.base_dev)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if not args.confirm_query:
+        dev_street_count = AUTO_DEV_STREETS if args.auto_streets else len(args.dev_streets)
+        holdout_street_count = (
+            AUTO_HOLDOUT_STREETS if args.auto_streets else len(args.holdout_streets)
+        )
         print(
             json.dumps(
                 {
                     "base_dev_rows": len(base),
-                    "dev_streets": len(args.dev_streets),
-                    "holdout_streets": len(args.holdout_streets),
-                    "queries": len(args.dev_streets) + len(args.holdout_streets),
+                    "street_selection": "indexed_random_range_sample"
+                    if args.auto_streets
+                    else "provided_allowlist",
+                    "dev_streets": dev_street_count,
+                    "holdout_streets": holdout_street_count,
+                    "max_indexed_seeks": AUTO_TARGET_SEEKS if args.auto_streets else 0,
+                    "max_rows_per_selected_street": MAX_SOURCE_ROWS_PER_STREET,
+                    "queries": dev_street_count + holdout_street_count,
                     "max_new_rows_per_street": args.rows_per_street,
                     "confirmation_required": True,
                 },
@@ -117,17 +213,40 @@ def main(argv=None) -> int:
         )
         return 0
     config = Config()
+    connection = None
     try:
+        dev_streets = args.dev_streets
+        holdout_streets = args.holdout_streets
+        connection = connect_sqlserver(config, timeout=10)
+        if args.auto_streets:
+            base_streets = set(base["ID_RUA"].map(_street_number).map(str))
+            selected = discover_indexed_streets(
+                connection,
+                excluded_ids=base_streets,
+                count=AUTO_DEV_STREETS + AUTO_HOLDOUT_STREETS,
+                seed=args.seed,
+            )
+            dev_streets = selected[:AUTO_DEV_STREETS]
+            holdout_streets = selected[AUTO_DEV_STREETS:]
         dev, holdout, counts = build_workbooks(
             base_dev=base,
-            dev_streets=args.dev_streets,
-            holdout_streets=args.holdout_streets,
-            query=lambda street: query_sqlserver("rua", street, config),
+            dev_streets=dev_streets,
+            holdout_streets=holdout_streets,
+            query=lambda street: query_sqlserver(
+                "rua",
+                street,
+                config,
+                row_limit=MAX_SOURCE_ROWS_PER_STREET,
+                connection=connection,
+            ),
             rows_per_street=args.rows_per_street,
             seed=args.seed,
         )
-    except ValueError as exc:
-        parser.error(str(exc))
+    except Exception as exc:
+        parser.error(f"source selection failed ({type(exc).__name__})")
+    finally:
+        if connection is not None:
+            connection.close()
     output_dir.mkdir(parents=True, exist_ok=True)
     dev.to_excel(output_dir / "dev.xlsx", index=False)
     holdout.to_excel(output_dir / "holdout.xlsx", index=False)

@@ -522,55 +522,45 @@ answers were unchanged (3 correct, 1 wrong) while images rose to p50 18 and p90
      PaddleOCR with chosen settings on the stored dev images and counts how
      often the label is read. Success means more labels read without new
      repeated distractor numbers.
-  2. **N3 larger dev set (needs approved `ID_RUA` values, ≤ EUR 51.20).** It is
-     still needed for the 5% gate, whatever the OCR plan finds.
+    2. **N3 larger dev set (bounded indexed query, ≤ EUR 51.20).** It is still
+      needed for the 5% gate, whatever the OCR plan finds.
 
-### Step N3 — A larger dev set and the holdout (USER, needs approval)
+### Step N3 — A larger dev set and the holdout (USER, bounded query authorized 2026-11-16)
 
 The 5% gate needs about 60 accepted answers with no wrong ones, which is about
-200 addresses at the current acceptance rate. The user provides approved `ID_RUA`
-values for about 200 dev rows and a separate set for about 50 holdout rows, on
-different streets, following the 401 rules. The agent writes one-line
-extract-to-xlsx commands using the existing per-street SQL source. Rows without
-`MANUAL_CATEGORY` are scored as `registry`, and wrong answers are split by Task 7
-diagnostics instead of by hand.
+200 addresses at the current acceptance rate. `core.eval_extract --auto-streets`
+selects 50 dev streets and 10 disjoint holdout streets using seeded range seeks
+over an unfiltered leading index on integer `ID_RUA`, excluding the 17 base
+streets. It fetches at most 100 rows per selected street with one reused
+connection, then samples five locally and drops labels that are not one number.
+It aborts if the index precondition fails. No broad table scan is used. Rows
+without `MANUAL_CATEGORY` are scored as `registry`; wrong answers are analyzed
+with count-only diagnostics rather than by hand.
 
 Capture spend cap: 200 × 40 × 0.0064 = EUR 51.20. At the observed ~30 images per
-address, expect about EUR 38. Re-run the round-1 settings on the new set before any
-new tuning.
+address, expect about EUR 38. Re-run the round-1 settings on the new set before
+any new tuning.
 
-Chosen by the user on 2026-11-16. Tool: `core.eval_extract` (one parameterized
-per-street query per approved `ID_RUA`, the app's own source query; no broad
-scans; nothing queried without `--confirm-query`; counts-only output).
-
-- It keeps the 17 confirmed rows first, in order, so capture case IDs
-  `c0001`–`c0017` match the existing dev capture and resume skips them.
-- It samples up to `--rows-per-street` (default 5) rows per street locally with
-  a fixed seed, and drops labels that are not one number (for example `SN`).
-- Dev and holdout streets must not overlap, and holdout streets must not
-  include the base rows' streets. Caps: 60 streets, 200 dev rows, 100 holdout
-  rows.
-- About 37 dev streets and 10 holdout streets give ~200 dev and ~50 holdout rows.
-- Run it where the approved SQL source is reachable with the `.env` source
-  settings. If 402 cannot reach it, run the same command on the dev box and copy
-  the two workbooks to `C:\dnd\eval\n3\`.
-
-Commands (replace the ID lists with the approved values):
+The user authorized normal, bounded SQL queries on 2026-11-16. Run on 402, where
+the `.env` source settings and Windows authentication are available. The Linux
+development host cannot use those integrated-auth credentials. The preview
+queries nothing; it reports the bounded query plan and row cap:
 
 ```cmd
-cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.eval_extract --base-dev C:\dnd\eval\dev.xlsx --dev-streets 101,102,103 --holdout-streets 201,202 --output-dir C:\dnd\eval\n3
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.eval_extract --base-dev C:\dnd\eval\dev.xlsx --auto-streets --output-dir C:\dnd\eval\n3
 ```
 
-Add `--confirm-query` to query and write `dev.xlsx` and `holdout.xlsx`. Then
-preview and run the capture into the existing dev capture so the first 17 cases
-are skipped (preview first, then add `--confirm-spend`):
+Add `--confirm-query` to perform the indexed street selection and write
+`dev.xlsx` (base 17 plus sampled rows, capped at 200) and `holdout.xlsx` (about
+50 rows). Then preview and run capture into the existing dev capture so the
+first 17 cases are resumed without recapture. Preview first; add
+`--confirm-spend` only after reviewing its cap:
 
 ```cmd
 cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.capture C:\dnd\eval\n3\dev.xlsx --output C:\dnd\data\eval\dev-capture --max-addresses 200
 ```
 
-The preview overstates cost because it counts the 17 already-captured rows. Do
-not capture or replay `holdout.xlsx` before U5.
+Do not capture or replay `holdout.xlsx` before U5.
 
 ### Notes
 
