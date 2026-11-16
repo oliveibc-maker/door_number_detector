@@ -88,6 +88,8 @@ Measured on 402 (2026-11-13), 17 cases and 510 images each:
 | O2d thresholds 0.1/0.3 | 7 | 5 | 3 | 4 | 2 | 8.5 / 24.1 |
 | O2e unclip 2.0 | 7 | 4 | 2 | 4 | 2 | 7.9 / 23.9 |
 | O2f crop padding 0.3 | 7 | 5 | 3 | 3 | 2 | 9.0 / 27.5 |
+| O2g1 limit 1280, padding 0.3 | 7 | 5 | 3 | 5 | 3 | 15.0 / 38.2 |
+| O2g2 O2g1 + thresholds 0.1/0.3 | 7 | 5 | 2 | 4 | 3 | 13.4 / 40.6 |
 
 Findings:
 
@@ -136,12 +138,27 @@ Then, with the previewed cost confirmed, add `--confirm-spend`, and evaluate:
 ```cmd
 cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\grid-capture\manifest.json --allow-image-files --summary-only
 ```
-- If the grid reads several of the 10 labels, add an OCR-independent zoom sweep
-  to the search (a few FOV 15 views at the target heading) and re-capture N3
-  with it.
-- If it reads none, the labels are not legible at Street View's 640 px limit from
-  these cameras. Then only a different recognizer or neighbouring panoramas
-  could help, and the recall ceiling on this data is about 7/17.
+
+Done 2026-11-16: the tool selected 10 cases, saved 210 images with no fetch
+errors, at an estimated cost of EUR 1.344 (close-camera cases use both road
+sides). Default OCR read the label in 1/10 cases at any confidence, 0/10 at 99%,
+and in 0/10 at 99% in 2+ images. One label in ten is not evidence that an OCR-
+independent zoom sweep is worthwhile yet.
+
+Next, run the two most promising OCR configurations on this small grid set.
+First use detection limit 1280, which led O2; then add the lower thresholds,
+which helped O2d. Share summaries only:
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\grid-capture\manifest.json --allow-image-files --summary-only --det-limit-side-len 1280 && echo ===== && %USERPROFILE%\py311\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\grid-capture\manifest.json --allow-image-files --summary-only --det-limit-side-len 1280 --det-db-thresh 0.1 --det-db-box-thresh 0.3
+```
+
+If neither reads additional labels, stop OCR parameter tuning: the grid raised
+the any-confidence ceiling by only 1 case (7/17 to 8/17) and no label reaches
+acceptance confidence. Remaining routes are a different OCR recognizer (separate
+plan), neighboring panoramas (needs another approved spend decision), or a larger
+dev set to test whether these patterns generalize. The grid does not prove that
+the labels are physically unreadable to a person or to another recognizer.
 
 ## Decision rule
 

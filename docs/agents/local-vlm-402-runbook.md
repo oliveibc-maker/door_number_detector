@@ -91,8 +91,22 @@ from 7/17. A 1280 detection limit raised labels at 99% from 4 to 6 and labels at
 time 12.7 s per case. 1920 gave the same counts. 3x upscale and unclip ratio 2.0
 were worse; lower thresholds and crop padding 0.3 each added one label at 99%.
 OCR parameters only change confidence for labels already read; they do not
-reach the 10 unread addresses. Full table and the next steps (combination runs,
-then an approved EUR 0.90 FOV 15 grid capture) are in `ocr-coverage-plan.md`.
+reach the 10 unread addresses. Full table and next steps are in
+`ocr-coverage-plan.md`.
+
+O2g combinations did not beat the 1280 limit alone: limit 1280 + padding 0.3
+gave 5 labels at 99% (3 in 2+ images), with repeated distractors in 3 cases;
+adding lower thresholds kept 5 labels at 99% but dropped 2+ support to 2, still
+with 3 repeated-distractor cases.
+
+O4 on 2026-11-16: the fixed FOV 15 grid captured 210 images for 10 unread cases,
+no fetch errors, estimated EUR 1.344. Default OCR read the label in only 1/10
+cases at any confidence and in 0/10 at 99%. The added views increase the measured
+capture ceiling from 7/17 to 8/17, but produce no threshold-eligible answers.
+Next run limit 1280, then limit 1280 plus lower thresholds on the grid (free).
+If neither finds more labels, stop OCR parameter tuning. A different recognizer
+or neighboring panoramas would need a separate plan; the grid does not establish
+human-level illegibility.
 
 The actual smoke-test service used `http://127.0.0.1:8080` with the web server kept
 out of that port. The corporate HTTPS proxy is for Google requests only; local
