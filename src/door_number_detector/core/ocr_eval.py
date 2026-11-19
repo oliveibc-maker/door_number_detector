@@ -2,7 +2,8 @@
 
 Reruns OCR with chosen settings on every stored frame and on crops of the regions
 that OCR proposes, then reports counts only: never numbers, OCR text, labels or
-coordinates.
+coordinates. `--reader` swaps the production PaddleOCR 2.7 reader for PP-OCRv5 or
+Florence-2 loaded from `--model-dir` (see `core.ocr_backends`).
 """
 
 import argparse
@@ -16,6 +17,7 @@ from pathlib import Path
 from door_number_detector.core.controlled import crop_pixel_box
 from door_number_detector.core.guided import GuidedSearch
 from door_number_detector.core.ocr import DoorNumberOCR, OCRSettings
+from door_number_detector.core.ocr_backends import READERS, build_reader
 from door_number_detector.core.parsing import parse_ocr_text
 from door_number_detector.core.regions import propose_regions
 from door_number_detector.core.replay import _LABELLED_CATEGORIES, ReplayScene
@@ -112,6 +114,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--allow-image-files", action="store_true", required=True)
+    parser.add_argument("--reader", choices=READERS, default="paddle")
+    parser.add_argument("--model-dir", type=Path)
     parser.add_argument("--upscale", type=int, default=_DEFAULT_SETTINGS.upscale)
     parser.add_argument("--det-db-thresh", type=float, default=_DEFAULT_SETTINGS.det_db_thresh)
     parser.add_argument(
@@ -144,13 +148,21 @@ def main(argv=None):
         )
     except ValueError as exc:
         parser.error(str(exc))
+    if args.reader == "paddle" and args.model_dir is not None:
+        parser.error("--model-dir applies only to --reader ppocrv5 or florence2")
+    if args.reader != "paddle" and settings != OCRSettings(upscale=settings.upscale):
+        parser.error("--det-* settings apply only to --reader paddle")
     if args.manifest.stat().st_size > 8 * 1024 * 1024:
         parser.error("manifest exceeds 8 MiB")
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     cases = manifest.get("cases")
     if manifest.get("version") != 1 or not isinstance(cases, list) or not 1 <= len(cases) <= 1000:
         parser.error("expected version 1 and 1 to 1000 cases")
-    ocr = DoorNumberOCR(settings=settings)
+    try:
+        reader = build_reader(args.reader, args.model_dir)
+    except ValueError as exc:
+        parser.error(str(exc))
+    ocr = DoorNumberOCR(reader=reader, settings=settings)
     reports = [
         evaluate_case(
             case,
@@ -164,6 +176,8 @@ def main(argv=None):
     ]
     output = {
         "configuration": {
+            "reader": args.reader,
+            "reader_model": args.model_dir.name if args.model_dir is not None else None,
             "ocr": asdict(settings),
             "crop_padding": args.crop_padding,
             "max_regions_per_view": args.max_regions_per_view,

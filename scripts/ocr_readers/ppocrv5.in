@@ -1,0 +1,5 @@
+paddlepaddle==3.2.2
+paddleocr==3.4.1
+httpx==0.28.1
+requests==2.34.2
+pillow==13.0.0

@@ -188,6 +188,189 @@ The remaining options each need a user decision:
 3. **Neighbouring panoramas for unread cases.** Another paid capture; only
    worth it if option 1 shows many addresses fail from the main camera.
 
+## Step O5 — Other recognizers on the stored images (USER, no spend)
+
+Added 2026-11-18. PaddleOCR 2.7 settings are exhausted (see the Decision above).
+This step asks whether a newer recognizer reads labels that PaddleOCR 2.7 never
+reads, using the same 720 stored images (510 dev + 210 grid) and the same counts.
+No Street View calls, no change to the application or its dependencies.
+
+`core.ocr_eval` takes `--reader` and `--model-dir`:
+
+| Reader | Model | Notes |
+|---|---|---|
+| `paddle` (default) | PaddleOCR 2.7 (production) | Unchanged; O1 baseline. |
+| `ppocrv5` | PP-OCRv5 server det + rec (PaddleOCR 3.4.1, Paddle 3.2.2) | Detector input capped at 1280 px. Apache-2.0. |
+| `florence2` | Florence-2 base or large (Transformers 5.23, CPU torch) | Prompt `<OCR_WITH_REGION>`, greedy decoding. MIT. |
+
+All readers get the same 2x upscale, watermark mask, parsing, region proposals and
+crops; `--upscale` still applies. The `--det-*` flags apply only to `paddle`.
+Readers load from `--model-dir` with local files only and never download.
+
+Confidence scales differ. PP-OCRv5 scores are its own recognizer scores. Florence
+line confidence is the product of its text-token probabilities, so it is typically
+a little lower (97–98 on clean synthetic plaques). **Compare `label_read`
+(any confidence) across readers.** Threshold counts are only comparable within
+one reader.
+
+### Why separate environments
+
+PaddleOCR 3 / Paddle 3 cannot be installed next to the pinned PaddleOCR 2.7, and
+torch is not an application dependency. Each reader gets its own embeddable
+Python on 402. The application's `pyproject.toml`, `uv.lock` and
+`requirements.txt` do not change. Pinned Windows wheel sets are in
+`scripts/ocr_readers/requirements-{ppocrv5,florence2}-win.txt`, generated from
+the `.in` files beside them with
+`uv pip compile X.in --python-platform x86_64-pc-windows-msvc --python-version 3.11 --only-binary :all:`
+(add `--torch-backend cpu` for Florence).
+
+Use Paddle 3.2.2, not 3.3.x: with 3.3.1, oneDNN CPU inference fails on these
+models, and turning oneDNN off pushed memory above 4 GB per process.
+
+### Measured on the Linux dev box (synthetic 3-case manifest, 15 frames)
+
+All three readers read the pasted plaques (`275`, `63A`) and nothing in the
+blank case. Measured with a memory guard and proxies pointed at a dead port
+(any network attempt would have failed):
+
+| Reader | Peak memory | Seconds per image incl. crops (14 threads) |
+|---|---:|---:|
+| `paddle` | — | ~0.2 |
+| `ppocrv5` | 2.8 GB | ~6 |
+| `florence2` base | 1.7 GB | ~6 |
+| `florence2` large | 4.0 GB | ~24 |
+
+Real frames have more text, hence more crops and tokens. Expect 402 (8 vCPU) to be
+1.5–2x slower: roughly 1.5–2 h each for `ppocrv5` and Florence base on the 510
+dev images, and an overnight run for Florence large. Run one reader at a time.
+
+### Transfer bundle (prepared on the dev box)
+
+`~/dnd-eval-envs/transfer/` on the dev box holds everything 402 needs: two
+Windows wheelhouses (each with a pip wheel), the pinned requirement files, the
+Python 3.11.9 embeddable zip, and model folders `models/ppocrv5`,
+`models/florence-2-base`, `models/florence-2-large`. Copy it to `C:\dnd\ocr-readers\`
+on 402. Models come from Hugging Face (`PaddlePaddle/PP-OCRv5_server_det`,
+`PaddlePaddle/PP-OCRv5_server_rec`, `florence-community/Florence-2-base|large`).
+
+### Setup on 402 (USER, once per reader)
+
+Unzip `python-3.11.9-embed-amd64.zip` twice, to `%USERPROFILE%\py311-ppocrv5`
+and `%USERPROFILE%\py311-florence2`. In each, edit `python311._pth`: uncomment
+`import site` and add a line `C:\dnd\repo\src`, exactly as for the existing
+`py311`. Then install offline (one line per environment; pip runs from its wheel):
+
+```cmd
+cd /d C:\dnd\ocr-readers && for %f in (wheelhouse-ppocrv5\pip-*.whl) do %USERPROFILE%\py311-ppocrv5\python.exe %f/pip install --no-index --find-links wheelhouse-ppocrv5 -r requirements-ppocrv5-win.txt
+```
+
+```cmd
+cd /d C:\dnd\ocr-readers && for %f in (wheelhouse-florence2\pip-*.whl) do %USERPROFILE%\py311-florence2\python.exe %f/pip install --no-index --find-links wheelhouse-florence2 -r requirements-florence2-win.txt
+```
+
+Use the existing `C:\dnd\repo` source after deploying the bundle that contains
+this step.
+
+### Runs (USER, share summary JSON only)
+
+PP-OCRv5 on the dev capture, then the grid:
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311-ppocrv5\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\dev-capture\manifest.json --allow-image-files --summary-only --reader ppocrv5 --model-dir C:\dnd\ocr-readers\models\ppocrv5 && %USERPROFILE%\py311-ppocrv5\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\grid-capture\manifest.json --allow-image-files --summary-only --reader ppocrv5 --model-dir C:\dnd\ocr-readers\models\ppocrv5
+```
+
+Florence-2 base on both (replace `florence-2-base` with `florence-2-large` for
+the overnight run, only if base is promising):
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311-florence2\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\dev-capture\manifest.json --allow-image-files --summary-only --reader florence2 --model-dir C:\dnd\ocr-readers\models\florence-2-base && %USERPROFILE%\py311-florence2\python.exe -m door_number_detector.core.ocr_eval C:\dnd\data\eval\grid-capture\manifest.json --allow-image-files --summary-only --reader florence2 --model-dir C:\dnd\ocr-readers\models\florence-2-base
+```
+
+### Decision rule (fixed before the runs)
+
+Baseline (PaddleOCR 2.7): `label_read` 7/17 on dev, 1/10 on the grid.
+
+- **Recognizer is the main lever** if a reader reaches `label_read` ≥ 10/17 on dev
+  (at least +3) or ≥ 3/10 on the grid. Next: run that reader through the search
+  replay and plan its integration (a dependency change for the application).
+- **Marginal** if it gains 1–2 cases on dev: recognition is not the dominant gap.
+  Viewpoint and target geometry (street-level capture) come first.
+- **No gain**: the stored pixels, not the reader, are the limit for these cases.
+- In every case, report `cases_with_distractor_at_threshold_2plus` alongside;
+  a reader that reads more labels but also many more repeated distractors needs
+  acceptance work before it is useful.
+
+### Results on 402 (2026-11-19)
+
+Same 510 dev and 210 grid images, `--summary-only`. PaddleOCR 2.7 rows are the
+O1 baseline and the 2026-11-16 grid run.
+
+Dev capture (17 cases):
+
+| Reader | Threshold | Read | At threshold | At threshold in 2+ | Distractor cases | Repeated distractor cases | Median / P90 s per case |
+|---|---:|---:|---:|---:|---:|---:|---|
+| PaddleOCR 2.7 | 99 | 7 | 4 | 3 | 4 | 2 | 9.5 / 25.7 |
+| PP-OCRv5 | 99 | 8 | 7 | 4 | 9 | 6 | 207 / 351 |
+| Florence-2 base | 99 | 8 | 0 | 0 | 0 | 0 | 111 / 210 |
+| Florence-2 large | 80 | 9 | 5 | 2 | 4 | 2 | 310 / 544 |
+
+Grid (10 cases, FOV 15):
+
+| Reader | Threshold | Read | At threshold | Distractor cases | Repeated distractor cases | Median / P90 s per case |
+|---|---:|---:|---:|---:|---:|---|
+| PaddleOCR 2.7 | 99 | 1 | 0 | — | — | — |
+| PP-OCRv5 | 99 | 0 | 0 | 2 | 1 | 160 / 211 |
+| Florence-2 base | 99 | 3 | 0 | 0 | 0 | 74 / 101 |
+| Florence-2 large | 80 | 3 | 0 | 1 | 1 | 252 / 350 |
+
+The grid cases are the dev addresses whose label PaddleOCR 2.7 never read in the
+dev capture (`grid_capture --only-unread`); they are not new addresses. Per
+address, PaddleOCR 2.7 reads 8/17 across both captures. Florence reads 8–11/17
+(base) or 9–12/17 (large); the exact union depends on overlap, which summaries
+do not show.
+
+Findings:
+
+- **PP-OCRv5 is no better.** One more dev read, the only grid read lost, and
+  three times as many cases with a repeated confident distractor.
+- **Florence-2 meets the grid part of the rule (3/10) but not the dev part**
+  (+1 base, +2 large). It reads labels on the zoomed FOV 15 views that the
+  Paddle readers miss.
+- **Florence confidence does not separate right from wrong.** At 99 nothing
+  passes. At 80, large is level on dev (2 labels and 2 repeated distractors in
+  2+ images) and gives 0 labels against 1 repeated distractor on the grid.
+- **Florence is 10–30x slower** than PaddleOCR 2.7 per case on 402 (base and
+  large on dev), so it cannot run on every frame within the 120 s budget.
+
+## Decision (2026-11-19)
+
+**Do not integrate a new recognizer now. Keep PaddleOCR 2.7 in the application.**
+
+The grid part of the rule was met by Florence-2, so recognition is part of the
+gap. But no reader improves confident answers, and 4–5 of 17 addresses are not
+read by any reader in either capture. Two cheap checks come before more work:
+
+1. **Visibility audit (USER, no spend).** For each of the 17 dev addresses, look at
+   the stored dev and grid images and count addresses where a person can read the
+   door number in at least one image. Share only the count. Near the 9–12 that
+   Florence reads: capture is the limit. Clearly higher: detection and cropping
+   miss numbers that are visible.
+2. **Per-address union (USER, no spend).** Run Florence-2 large on dev and grid
+   without `--summary-only`, then count locally the case ids with `label_read`
+   true in either run. Share only the count.
+
+Options after those checks, each needing a user decision:
+
+- **Capture:** higher-resolution views or neighbouring panoramas for addresses
+  that no reader reads.
+- **Verification:** if the expected number is known, check whether it appears
+  in the views instead of choosing among all numbers read; distractors then
+  matter much less.
+- **Targeted second reader:** run Florence only on zoomed crops or unread
+  addresses, with an acceptance rule calibrated on its own confidence scale.
+
+`core.ocr_backends`, `--reader` and `--model-dir` stay as offline eval tools.
+
 ## Decision rule
 
 Pick the setting with the most `label_at_threshold_2plus`, then `label_read`,
@@ -213,6 +396,7 @@ the lever on this set. Then the remaining options are a different recognizer
 
 ## Out of scope
 
-- A different OCR model or PaddleOCR upgrade (separate plan, dependency change).
+- Changing the application's OCR model or PaddleOCR version (dependency change);
+  Step O5 evaluates other readers offline only, in separate environments.
 - New Street View capture (zoom FOV); that waits for N3.
 - Any change to sweep OCR or to the 5% acceptance gate.

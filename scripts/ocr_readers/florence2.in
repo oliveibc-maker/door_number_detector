@@ -1,0 +1,7 @@
+torch==2.15.0
+transformers==5.23.0
+httpx==0.28.1
+requests==2.34.2
+pillow==13.0.0
+numpy==2.4.6
+opencv-python-headless==5.1.0.95
