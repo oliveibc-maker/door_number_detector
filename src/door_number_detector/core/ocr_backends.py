@@ -2,9 +2,10 @@
 
 Each reader exposes `ocr(image)` for a BGR `numpy` image and returns PaddleOCR 2.x
 shaped output (`[[[polygon, (text, confidence)], ...]]`), so `DoorNumberOCR` can wrap
-it unchanged. Their libraries conflict with the pinned PaddleOCR 2.7 runtime, so they
-are imported lazily and installed only in separate evaluation environments. Models
-are loaded from a local directory; readers never download anything.
+it unchanged. PP-OCRv5 and Florence-2 conflict with the pinned PaddleOCR 2.7 runtime,
+so they are imported lazily and installed only in separate evaluation environments;
+their models are loaded from a local directory and never downloaded. The `gemini`,
+`localvlm` and `gateway` readers (`core.vlm_reader`) call a vision-language model instead.
 """
 
 import math
@@ -16,7 +17,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-READERS = ("paddle", "ppocrv5", "florence2")
+READERS = ("paddle", "ppocrv5", "florence2", "gemini", "localvlm", "gateway")
+VLM_READERS = ("gemini", "localvlm", "gateway")
 PPOCRV5_MODELS = ("PP-OCRv5_server_det", "PP-OCRv5_server_rec")
 PPOCRV5_DET_LIMIT = 1280
 FLORENCE_TASK = "<OCR_WITH_REGION>"
@@ -155,14 +157,65 @@ class Florence2Reader:
         ]
 
 
-def build_reader(name: str, model_dir: Path | None):
-    """Return an alternative reader, or None for the production PaddleOCR 2.7 reader."""
+def build_reader(
+    name: str,
+    model_dir: Path | None,
+    *,
+    model: str | None = None,
+    model_url: str | None = None,
+    config=None,
+):
+    """Return an alternative reader, or None for the production PaddleOCR 2.7 reader.
+
+    `config` (a `Config`) supplies the Google Cloud project, location, key file and
+    proxy for the Gemini reader, and the AI gateway settings for the gateway reader.
+    """
+    if name not in READERS:
+        raise ValueError(f"unknown reader {name}")
     if name == "paddle":
         return None
+    if name in VLM_READERS:
+        if model_dir is not None:
+            raise ValueError("--model-dir applies only to --reader ppocrv5 or florence2")
+        from door_number_detector.core.vlm_reader import (
+            DEFAULT_GATEWAY_MODEL,
+            DEFAULT_GEMINI_MODEL,
+            GatewayReader,
+            GeminiReader,
+            LocalVLMReader,
+        )
+
+        if name == "gemini":
+            if model_url:
+                raise ValueError("--model-url applies only to --reader localvlm")
+            if config is None:
+                raise ValueError("the gemini reader needs the application configuration")
+            return GeminiReader(
+                model or DEFAULT_GEMINI_MODEL,
+                project=config.google_cloud_project,
+                location=config.google_cloud_location,
+                credentials_file=config.google_application_credentials,
+                proxy=config.https_proxy,
+            )
+        if name == "gateway":
+            if model_url:
+                raise ValueError("--model-url applies only to --reader localvlm")
+            if config is None:
+                raise ValueError("the gateway reader needs the application configuration")
+            return GatewayReader(
+                config.ai_gateway_base_url,
+                config.ai_gateway_api_key,
+                model or config.ai_gateway_model or DEFAULT_GATEWAY_MODEL,
+                ca_file=config.ai_gateway_ca_file,
+                reasoning_effort=config.ai_gateway_reasoning_effort,
+            )
+        if not model_url or not model:
+            raise ValueError("--model-url and --model are required for reader localvlm")
+        return LocalVLMReader(model_url, model)
+    if model or model_url:
+        raise ValueError("--model and --model-url apply only to vision-language readers")
     if model_dir is None:
         raise ValueError(f"--model-dir is required for reader {name}")
     if name == "ppocrv5":
         return PPOCRv5Reader(model_dir)
-    if name == "florence2":
-        return Florence2Reader(model_dir)
-    raise ValueError(f"unknown reader {name}")
+    return Florence2Reader(model_dir)

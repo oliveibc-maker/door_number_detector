@@ -72,6 +72,7 @@ def _camera_record(camera: CameraPosition) -> dict[str, object]:
         "longitude": camera.longitude,
         "road_heading": camera.road_heading,
         "pano_id": camera.pano_id,
+        "date": camera.date,
     }
 
 

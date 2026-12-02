@@ -34,6 +34,91 @@ def street(labels, start=0.0):
     )
 
 
+class FakeCursor:
+    """Answers the discovery queries like SQL Server; like pyodbc, has no extra attributes."""
+
+    __slots__ = (
+        "metadata",
+        "bounds",
+        "histogram",
+        "sample",
+        "streets",
+        "seek_error",
+        "calls",
+        "rows",
+    )
+
+    def __init__(self, *, metadata, bounds, histogram, sample, streets, seek_error=None):
+        self.seek_error = seek_error
+        self.metadata = metadata
+        self.bounds = bounds
+        self.histogram = histogram
+        self.sample = sample
+        self.streets = sorted(streets)
+        self.calls = []
+        self.rows = []
+
+    def execute(self, query, params=None):
+        self.calls.append((query, params))
+        if "sys.indexes" in query:
+            self.rows = [self.metadata] if self.metadata is not None else []
+        elif "MIN(ID_RUA)" in query:
+            self.rows = [self.bounds]
+        elif "SHOW_STATISTICS" in query:
+            if self.histogram is None:
+                raise RuntimeError("statistics are not readable")
+            self.rows = list(self.histogram)
+        elif "TABLESAMPLE" in query:
+            if self.sample is None:
+                raise RuntimeError("sampling is not allowed")
+            excluded = set(params or [])
+            self.rows = [(item,) for item in self.sample if item not in excluded]
+        elif "p.ID_RUA >= ?" in query:
+            if self.seek_error is not None:
+                raise self.seek_error
+            target, maximum, *excluded = params
+            following = [
+                item for item in self.streets if target <= item <= maximum and item not in excluded
+            ]
+            self.rows = [(following[0],)] if following else []
+        elif "p.ID_RUA > ?" in query:
+            top, anchor, *excluded = params
+            following = [item for item in self.streets if item > anchor and item not in excluded]
+            self.rows = [(item,) for item in following[:top]]
+        else:
+            self.rows = []
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+
+class FakeConnection:
+    def __init__(
+        self,
+        *,
+        metadata=("int", 0, "ix_rua"),
+        bounds=(1, 100000),
+        histogram=None,
+        sample=None,
+        streets=(),
+        seek_error=None,
+    ):
+        self.fake_cursor = FakeCursor(
+            metadata=metadata,
+            bounds=bounds,
+            histogram=histogram,
+            sample=sample,
+            streets=streets,
+            seek_error=seek_error,
+        )
+
+    def cursor(self):
+        return self.fake_cursor
+
+
 class FakeSource:
     def __init__(self, streets):
         self.streets = streets
@@ -48,77 +133,100 @@ class FakeSource:
 
 class EvalExtractTests(unittest.TestCase):
     def test_auto_street_discovery_requires_a_leading_integer_index(self):
-        class Cursor:
-            timeout = None
-
-            def __init__(self, metadata):
-                self.metadata = metadata
-                self.calls = []
-
-            def execute(self, query, params=None):
-                self.calls.append((query, params))
-
-            def fetchone(self):
-                query = self.calls[-1][0]
-                return self.metadata if "sys.indexes" in query else (1, 1000)
-
-        class Connection:
-            def __init__(self, metadata):
-                self.fake_cursor = Cursor(metadata)
-
-            def cursor(self):
-                return self.fake_cursor
-
-        no_index = Connection(None)
-        with self.assertRaisesRegex(ValueError, "indexed integer"):
+        no_index = FakeConnection(metadata=None)
+        with self.assertRaisesRegex(eval_extract.ExtractError, "first key"):
             eval_extract.discover_indexed_streets(no_index, excluded_ids=[], count=1)
         self.assertEqual(len(no_index.fake_cursor.calls), 2)
 
-        bad_type = Connection(("varchar",))
-        with self.assertRaisesRegex(ValueError, "indexed integer"):
-            eval_extract.discover_indexed_streets(bad_type, excluded_ids=[], count=1)
+        for metadata in (("varchar", 0, "ix"), ("numeric", 2, "ix")):
+            with (
+                self.subTest(metadata=metadata),
+                self.assertRaisesRegex(eval_extract.ExtractError, "non-integer"),
+            ):
+                eval_extract.discover_indexed_streets(
+                    FakeConnection(metadata=metadata), excluded_ids=[], count=1
+                )
 
-    def test_auto_street_discovery_uses_bounded_cross_apply_seeks(self):
-        class Cursor:
-            timeout = None
+    def test_numeric_keys_without_decimals_are_integers(self):
+        connection = FakeConnection(metadata=("numeric", 0, "ix_rua"), streets=range(1000, 1060))
 
-            def __init__(self):
-                self.calls = []
-                self.rows = []
+        ids = eval_extract.discover_indexed_streets(connection, excluded_ids=[], count=50)
 
-            def execute(self, query, params=None):
-                self.calls.append((query, params))
-                if "sys.indexes" in query:
-                    self.rows = [("int",)]
-                elif "MIN(ID_RUA)" in query:
-                    self.rows = [(1, 100000)]
-                else:
-                    self.rows = [(index,) for index in range(1000, 1060)]
+        self.assertEqual(len(set(ids)), 50)
 
-            def fetchone(self):
-                return self.rows[0] if self.rows else None
+    def test_auto_street_discovery_uses_one_bounded_seek_per_target(self):
+        connection = FakeConnection(streets=range(1000, 1060))
 
-            def fetchall(self):
-                return self.rows
-
-        class Connection:
-            def __init__(self):
-                self.fake_cursor = Cursor()
-
-            def cursor(self):
-                return self.fake_cursor
-
-        connection = Connection()
         ids = eval_extract.discover_indexed_streets(
             connection, excluded_ids=["10", "11"], count=50, seed=7
         )
 
-        self.assertEqual(len(ids), 50)
         self.assertEqual(len(set(ids)), 50)
-        sql, params = connection.fake_cursor.calls[-1]
-        self.assertIn("CROSS APPLY", sql)
-        self.assertIn("OPTION (LOOP JOIN, MAXDOP 1)", sql)
-        self.assertEqual(len(params), eval_extract.AUTO_TARGET_SEEKS + 1 + 2)
+        calls = connection.fake_cursor.calls
+        seeks = [params for query, params in calls if "p.ID_RUA >= ?" in query]
+        self.assertLessEqual(len(seeks), eval_extract.AUTO_TARGET_SEEKS)
+        self.assertTrue(all(len(params) == 2 + 2 for params in seeks))
+        self.assertIn("READ UNCOMMITTED", calls[0][0])
+        self.assertIn("READ COMMITTED;", calls[-1][0])
+
+    def test_failing_seeks_report_the_step_and_sqlstate_only(self):
+        class OperationalError(Exception):
+            pass
+
+        error = OperationalError("HYT00", "[HYT00] timeout on server-name")
+        connection = FakeConnection(streets=range(1000, 1060), seek_error=error)
+
+        with self.assertRaises(eval_extract.ExtractError) as raised:
+            eval_extract.discover_indexed_streets(connection, excluded_ids=[], count=50)
+
+        self.assertEqual(str(raised.exception), "street seeks: OperationalError HYT00")
+
+    def test_histogram_spreads_targets_like_the_street_ids(self):
+        # 100 streets in 10000-10099 and three far above: uniform targets would mostly
+        # hit the three, the histogram puts most targets among the hundred.
+        streets = [*range(10000, 10100), 90000000, 90000001, 90000002]
+        histogram = [
+            (10000, 0, 5, 0, 0),
+            (10099, 490, 5, 98, 5),
+            (90000000, 0, 5, 0, 0),
+            (90000002, 5, 5, 1, 5),
+        ]
+        connection = FakeConnection(bounds=(10000, 90000002), histogram=histogram, streets=streets)
+
+        ids = eval_extract.discover_indexed_streets(connection, excluded_ids=[], count=60)
+
+        self.assertEqual(len(set(ids)), 60)
+        queries = [call[0] for call in connection.fake_cursor.calls]
+        self.assertTrue(any("SHOW_STATISTICS" in query for query in queries))
+        self.assertFalse(any("p.ID_RUA > ?" in query for query in queries))
+
+    def test_sparse_ids_without_statistics_use_a_page_sample(self):
+        streets = [*range(10000, 10100), 90000000, 90000001, 90000002]
+        connection = FakeConnection(bounds=(10000, 90000002), sample=streets[::2], streets=streets)
+
+        ids = eval_extract.discover_indexed_streets(connection, excluded_ids=[], count=50)
+
+        self.assertEqual(len(set(ids)), 50)
+        queries = [call[0] for call in connection.fake_cursor.calls]
+        self.assertTrue(any("TABLESAMPLE SYSTEM (2000 ROWS)" in query for query in queries))
+        self.assertFalse(any("p.ID_RUA > ?" in query for query in queries))
+
+    def test_without_statistics_or_sampling_streets_follow_found_and_lowest_ids(self):
+        streets = [*range(10000, 10100), 90000000, 90000001, 90000002]
+        connection = FakeConnection(bounds=(10000, 90000002), streets=streets)
+
+        ids = eval_extract.discover_indexed_streets(connection, excluded_ids=[], count=60)
+
+        self.assertEqual(len(set(ids)), 60)
+        follow = [call for call in connection.fake_cursor.calls if "p.ID_RUA > ?" in call[0]]
+        self.assertEqual(follow[-1][1][1], 9999)
+        self.assertTrue(all(len(params) == 2 for _, params in follow))
+
+    def test_too_few_streets_is_reported_with_a_printable_message(self):
+        connection = FakeConnection(streets=range(1000, 1010))
+
+        with self.assertRaisesRegex(eval_extract.ExtractError, "found 10 distinct streets"):
+            eval_extract.discover_indexed_streets(connection, excluded_ids=[], count=60)
 
     def test_base_rows_stay_first_and_new_rows_are_capped_per_street(self):
         source = FakeSource(
@@ -146,6 +254,19 @@ class EvalExtractTests(unittest.TestCase):
         self.assertEqual(counts["streets_without_rows"], 1)
         self.assertEqual(counts["rows_without_single_number"], 2)
         self.assertEqual(list(dev.columns), eval_extract._COLUMNS)
+
+    def test_streets_whose_query_fails_are_counted_and_skipped(self):
+        def query(street_id):
+            if street_id == "20":
+                raise RuntimeError("timeout")
+            return street(["2", "4"], start=1)
+
+        dev, _, counts = eval_extract.build_workbooks(
+            base_dev=base_dev(), dev_streets=["20", "30"], holdout_streets=["40"], query=query
+        )
+
+        self.assertEqual(counts["streets_failed"], 1)
+        self.assertEqual(len(dev), 4)
 
     def test_rows_already_in_base_are_not_duplicated(self):
         base = base_dev()
@@ -271,6 +392,38 @@ class EvalExtractTests(unittest.TestCase):
         self.assertEqual(query.call_count, 60)
         self.assertTrue(all(call.kwargs["row_limit"] == 100 for call in query.call_args_list))
         connection.close.assert_called_once()
+
+    def test_selection_errors_print_their_message_and_blank_base_ids_are_ignored(self):
+        failure = eval_extract.ExtractError("found 3 distinct streets with uniform sampling")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workbook = root / "base.xlsx"
+            base = base_dev()
+            base.loc[1, "ID_RUA"] = None
+            base.to_excel(workbook, index=False)
+            error = StringIO()
+            with (
+                patch.object(eval_extract, "Config"),
+                patch.object(eval_extract, "connect_sqlserver", return_value=Mock()),
+                patch.object(
+                    eval_extract, "discover_indexed_streets", side_effect=failure
+                ) as discover,
+                redirect_stderr(error),
+                self.assertRaises(SystemExit),
+            ):
+                eval_extract.main(
+                    [
+                        "--base-dev",
+                        str(workbook),
+                        "--auto-streets",
+                        "--output-dir",
+                        str(root / "eval"),
+                        "--confirm-query",
+                    ]
+                )
+
+        self.assertIn("found 3 distinct streets", error.getvalue())
+        self.assertEqual(discover.call_args.kwargs["excluded_ids"], {"10"})
 
     def test_confirmed_run_writes_workbooks_with_counts_only_output(self):
         source = FakeSource({"20": street(["4821"]), "40": street(["9137"], start=1)})

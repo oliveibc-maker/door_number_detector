@@ -8,6 +8,7 @@ nothing is queried. Prints counts only.
 import argparse
 import json
 import random
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -25,6 +26,8 @@ AUTO_DEV_STREETS = 50
 AUTO_HOLDOUT_STREETS = 10
 AUTO_TARGET_SEEKS = 300
 MAX_SOURCE_ROWS_PER_STREET = 100
+TABLESAMPLE_ROWS = 2000
+QUERY_TIMEOUT_SECONDS = 30
 _COLUMNS = ["ID_RUA", "NOME_COMPLETO_PORTA", "LATITUDE", "LONGITUDE", "MANUAL_CATEGORY"]
 
 
@@ -46,14 +49,77 @@ def _street_number(value) -> int:
     return number
 
 
+class ExtractError(ValueError):
+    """A selection failure whose message contains no data and is safe to print."""
+
+
+def describe_error(exc: BaseException) -> str:
+    """Exception type plus a driver SQLSTATE such as HYT00; never message text or data."""
+    state = exc.args[0] if exc.args else None
+    if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state):
+        return f"{type(exc).__name__} {state}"
+    return type(exc).__name__
+
+
+def _execute(cursor, step, query, params=()):
+    try:
+        cursor.execute(query, list(params))
+    except Exception as exc:
+        raise ExtractError(f"{step}: {describe_error(exc)}") from exc
+
+
+_INTEGER_TYPES = {"int", "bigint", "smallint", "tinyint"}
+_EXACT_TYPES = {"numeric", "decimal"}
+_STREET_FILTER = """
+              AND p.LAT IS NOT NULL AND p.LON IS NOT NULL
+              AND p.ESTADO_PORTA NOT IN (N'Sinónimo', N'Apagado')"""
+
+
+def _histogram_targets(cursor, index_name, randomizer, count):
+    """Seek targets spread like the street IDs, from the index statistics histogram.
+
+    Each histogram step is chosen in proportion to the distinct IDs it covers, and a
+    target is drawn uniformly inside its key range. Returns None when the
+    statistics cannot be read, for example without permission.
+    """
+    name = index_name.replace("'", "''")
+    try:
+        cursor.execute(f"DBCC SHOW_STATISTICS (N'SGM.SGM_PORTA', N'{name}') WITH HISTOGRAM")
+        rows = cursor.fetchall()
+    except Exception:
+        return None
+    steps, previous = [], None
+    for row in rows:
+        high, distinct_range = row[0], row[3]
+        if high is None:
+            continue
+        high = int(high)
+        low = high if previous is None else previous + 1
+        steps.append((low, high, float(distinct_range or 0) + 1))
+        previous = high
+    if not steps:
+        return None
+    weights = [weight for _, _, weight in steps]
+    chosen = randomizer.choices(steps, weights=weights, k=count)
+    return [randomizer.randint(low, high) for low, high, _ in chosen]
+
+
 def discover_indexed_streets(connection, *, excluded_ids, count, seed=0):
     """Select streets through bounded seeks on a verified leading ID_RUA index."""
+    # The query timeout is set on the connection; pyodbc cursors have no timeout.
     cursor = connection.cursor()
-    cursor.timeout = 10
-    cursor.execute("SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;")
-    cursor.execute(
+    # Street sampling must not wait on, or block, other sessions' locks.
+    _execute(
+        cursor,
+        "session settings",
+        "SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW; "
+        "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;",
+    )
+    _execute(
+        cursor,
+        "index metadata",
         """
-        SELECT TOP (1) t.name
+        SELECT TOP (1) t.name, col.scale, ix.name
         FROM sys.indexes AS ix
         JOIN sys.index_columns AS ic
           ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id
@@ -64,48 +130,110 @@ def discover_indexed_streets(connection, *, excluded_ids, count, seed=0):
           AND ix.is_disabled = 0 AND ix.has_filter = 0
           AND ic.key_ordinal = 1 AND ic.is_included_column = 0
           AND col.name = N'ID_RUA'
-        """
+        """,
     )
     metadata = cursor.fetchone()
-    if metadata is None or metadata[0] not in {"int", "bigint", "smallint", "tinyint"}:
-        raise ValueError("automatic selection requires an indexed integer ID_RUA column")
-    cursor.execute(
-        "SELECT MIN(ID_RUA), MAX(ID_RUA) FROM [GEO_DB].[SGM].[SGM_PORTA] WHERE ID_RUA IS NOT NULL"
+    if metadata is None:
+        raise ExtractError("no visible unfiltered index with ID_RUA as its first key")
+    type_name, scale = metadata[0], metadata[1]
+    if type_name not in _INTEGER_TYPES and not (type_name in _EXACT_TYPES and scale == 0):
+        raise ExtractError(f"ID_RUA index key has non-integer type {type_name}")
+    _execute(
+        cursor,
+        "street ID range",
+        "SELECT MIN(ID_RUA), MAX(ID_RUA) FROM [GEO_DB].[SGM].[SGM_PORTA] WHERE ID_RUA IS NOT NULL",
     )
     bounds = cursor.fetchone()
     if bounds is None or bounds[0] is None or bounds[1] is None:
-        raise ValueError("no street ID range is available")
+        raise ExtractError("no street ID range is available")
     minimum, maximum = int(bounds[0]), int(bounds[1])
     if maximum <= minimum:
-        raise ValueError("street ID range is too small for sampling")
+        raise ExtractError("street ID range is too small for sampling")
 
     randomizer = random.Random(seed)
-    targets = [randomizer.randint(minimum, maximum) for _ in range(AUTO_TARGET_SEEKS)]
+    index_name = metadata[2] if len(metadata) > 2 and metadata[2] else None
+    targets = (
+        _histogram_targets(cursor, index_name, randomizer, AUTO_TARGET_SEEKS)
+        if index_name is not None
+        else None
+    )
+    sampling = "histogram"
+    if targets is None:
+        sampling = "uniform"
+        targets = [randomizer.randint(minimum, maximum) for _ in range(AUTO_TARGET_SEEKS)]
     excluded = {_street_number(value) for value in excluded_ids}
     excluded_parameters = ", ".join("?" for _ in excluded)
     excluded_clause = f"AND p.ID_RUA NOT IN ({excluded_parameters})" if excluded else ""
-    target_values = ", ".join("(?)" for _ in targets)
-    query = f"""
-        WITH targets(target_id) AS (SELECT value FROM (VALUES {target_values}) AS v(value))
-        SELECT DISTINCT picked.ID_RUA
-        FROM targets AS target
-        CROSS APPLY (
-            SELECT TOP (1) p.ID_RUA
+    # One small index seek per target: the first usable street at or after it.
+    seek = f"""
+        SELECT TOP (1) p.ID_RUA
+        FROM [GEO_DB].[SGM].[SGM_PORTA] AS p
+        WHERE p.ID_RUA >= ? AND p.ID_RUA <= ? {excluded_clause}{_STREET_FILTER}
+        ORDER BY p.ID_RUA
+    """
+    found: set[int] = set()
+    seek_errors, last_error = 0, ""
+    for target in sorted(set(targets)):
+        try:
+            cursor.execute(seek, [target, maximum, *sorted(excluded)])
+            row = cursor.fetchone()
+        except Exception as exc:
+            seek_errors += 1
+            last_error = describe_error(exc)
+            if seek_errors >= 5 and not found:
+                raise ExtractError(f"street seeks: {last_error}") from exc
+            continue
+        if row is not None and row[0] is not None:
+            found.add(int(row[0]))
+    found -= excluded
+    if len(found) < count:
+        # Sparse ID ranges map many targets to the same street. Add the streets in a
+        # random sample of table pages (about TABLESAMPLE_ROWS rows, bounded I/O).
+        sampling += "+tablesample"
+        try:
+            cursor.execute(
+                f"""
+                SELECT DISTINCT p.ID_RUA
+                FROM [GEO_DB].[SGM].[SGM_PORTA] AS p
+                    TABLESAMPLE SYSTEM ({TABLESAMPLE_ROWS} ROWS) REPEATABLE ({int(seed)})
+                WHERE p.ID_RUA IS NOT NULL {excluded_clause}{_STREET_FILTER}
+                """,
+                sorted(excluded),
+            )
+            found |= {int(row[0]) for row in cursor.fetchall()} - excluded
+        except Exception:
+            sampling += "(unavailable)"
+    if len(found) < count:
+        # Last resort: the streets that follow found ones, then the lowest IDs; one
+        # bounded index seek each.
+        sampling += "+following"
+        follow = f"""
+            SELECT TOP (?) p.ID_RUA
             FROM [GEO_DB].[SGM].[SGM_PORTA] AS p
-            WHERE p.ID_RUA >= target.target_id AND p.ID_RUA <= ?
-              {excluded_clause}
-              AND p.LAT IS NOT NULL AND p.LON IS NOT NULL
-              AND p.ESTADO_PORTA NOT IN (N'Sinónimo', N'Apagado')
+            WHERE p.ID_RUA > ? {excluded_clause}{_STREET_FILTER}
             GROUP BY p.ID_RUA
             ORDER BY p.ID_RUA
-        ) AS picked
-        OPTION (LOOP JOIN, MAXDOP 1)
-    """
-    cursor.execute(query, [*targets, maximum, *sorted(excluded)])
-    streets = sorted({int(row[0]) for row in cursor.fetchall()} - excluded)
+        """
+        anchors = sorted(found)
+        randomizer.shuffle(anchors)
+        anchors.append(minimum - 1)
+        for anchor in anchors:
+            if len(found) >= count:
+                break
+            _execute(
+                cursor, "following streets", follow, [count - len(found), anchor, *sorted(excluded)]
+            )
+            found |= {int(row[0]) for row in cursor.fetchall()} - excluded
+    # Rows for the chosen streets are read with the default isolation level.
+    _execute(cursor, "session settings", "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;")
+    streets = sorted(found)
     randomizer.shuffle(streets)
     if len(streets) < count:
-        raise ValueError("bounded indexed selection found too few distinct streets")
+        failures = f"; {seek_errors} seeks failed ({last_error})" if seek_errors else ""
+        raise ExtractError(
+            f"found {len(streets)} distinct streets with {sampling} sampling; "
+            f"{count} needed{failures}"
+        )
     return [str(street) for street in streets[:count]]
 
 
@@ -116,6 +244,9 @@ def _street_rows(streets, *, query, rows_per_street, seed, counts):
             rows = query(street)
         except ValueError:
             counts["streets_without_rows"] += 1
+            continue
+        except Exception:
+            counts["streets_failed"] = counts.get("streets_failed", 0) + 1
             continue
         usable = rows[rows["NOME_COMPLETO_PORTA"].map(_single_number)]
         counts["rows_without_single_number"] += len(rows) - len(usable)
@@ -217,9 +348,9 @@ def main(argv=None) -> int:
     try:
         dev_streets = args.dev_streets
         holdout_streets = args.holdout_streets
-        connection = connect_sqlserver(config, timeout=10)
+        connection = connect_sqlserver(config, timeout=QUERY_TIMEOUT_SECONDS)
         if args.auto_streets:
-            base_streets = set(base["ID_RUA"].map(_street_number).map(str))
+            base_streets = {str(_street_number(value)) for value in base["ID_RUA"].dropna()}
             selected = discover_indexed_streets(
                 connection,
                 excluded_ids=base_streets,
@@ -242,8 +373,10 @@ def main(argv=None) -> int:
             rows_per_street=args.rows_per_street,
             seed=args.seed,
         )
+    except ExtractError as exc:
+        parser.error(f"source selection failed: {exc}")
     except Exception as exc:
-        parser.error(f"source selection failed ({type(exc).__name__})")
+        parser.error(f"source selection failed ({describe_error(exc)})")
     finally:
         if connection is not None:
             connection.close()

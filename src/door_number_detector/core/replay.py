@@ -70,7 +70,15 @@ def _camera(record):
         or not 0 <= road_heading < 360
     ):
         raise ValueError("invalid replay road heading")
-    return CameraPosition(latitude, longitude, road_heading, False, record.get("pano_id"))
+    date = record.get("date")
+    return CameraPosition(
+        latitude,
+        longitude,
+        road_heading,
+        False,
+        record.get("pano_id"),
+        date if isinstance(date, str) and len(date) <= 10 else None,
+    )
 
 
 def _fingerprint(image):

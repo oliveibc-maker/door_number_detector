@@ -14,6 +14,7 @@ from PIL import Image
 logger = logging.getLogger(__name__)
 
 _STATUS_TOKEN = re.compile(r"[A-Z_]{1,40}")
+_DATE_TOKEN = re.compile(r"\d{4}(?:-\d{2})?")
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class CameraPosition:
     road_heading: float | None
     fallback: bool
     pano_id: str | None = None
+    date: str | None = None  # panorama capture month, "YYYY-MM", when the API reports it
 
 
 @dataclass(frozen=True)
@@ -162,8 +164,12 @@ class StreetViewFetcher:
 
         pano_id = data.get("pano_id")
         pano_id = pano_id.strip() if isinstance(pano_id, str) else None
+        date = data.get("date")
+        date = (
+            date.strip() if isinstance(date, str) and _DATE_TOKEN.fullmatch(date.strip()) else None
+        )
         camera = CameraPosition(
-            camera_latitude, camera_longitude, road_heading, False, pano_id or None
+            camera_latitude, camera_longitude, road_heading, False, pano_id or None, date
         )
         self._camera_cache[cache_key] = camera
         self._camera_cache.move_to_end(cache_key)

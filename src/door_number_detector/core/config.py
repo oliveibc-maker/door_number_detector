@@ -222,6 +222,42 @@ class Config:
         return _positive_float("LOCAL_VLM_TIMEOUT_SECONDS", 300)
 
     @property
+    def google_cloud_project(self):
+        """Google Cloud project for the Gemini reader on Vertex AI (evaluation tools)."""
+        return os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
+
+    @property
+    def google_cloud_location(self):
+        return os.getenv("GOOGLE_CLOUD_LOCATION", "global").strip() or "global"
+
+    @property
+    def google_application_credentials(self):
+        """Path to a service-account key file; empty uses Application Default Credentials."""
+        return os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+
+    @property
+    def ai_gateway_base_url(self):
+        """Company AI gateway (LiteLLM) for the gateway reader (evaluation tools)."""
+        return os.getenv("AI_GATEWAY_BASE_URL", "").strip()
+
+    @property
+    def ai_gateway_api_key(self):
+        return os.getenv("AI_GATEWAY_API_KEY", "").strip()
+
+    @property
+    def ai_gateway_model(self):
+        return os.getenv("AI_GATEWAY_MODEL", "").strip()
+
+    @property
+    def ai_gateway_ca_file(self):
+        """PEM file of the company's certificate authority; empty uses the public ones."""
+        return os.getenv("AI_GATEWAY_CA_FILE", "").strip()
+
+    @property
+    def ai_gateway_reasoning_effort(self):
+        return os.getenv("AI_GATEWAY_REASONING_EFFORT", "").strip() or "low"
+
+    @property
     def confidence_threshold(self):
         return int(os.getenv("CONFIDENCE_THRESHOLD", "70"))
 

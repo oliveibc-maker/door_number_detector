@@ -4,12 +4,14 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
 
 from door_number_detector.core import ocr_eval
 from door_number_detector.core.ocr import OCRReading, OCRSettings
+from door_number_detector.core.vlm_reader import ReaderUsage
 
 
 class ScriptedOcr:
@@ -147,7 +149,7 @@ class OcrEvalTests(unittest.TestCase):
             )
 
         self.assertEqual(exit_code, 0)
-        build.assert_called_once_with("ppocrv5", model_dir)
+        build.assert_called_once_with("ppocrv5", model_dir, model=None, model_url=None, config=None)
         factory.assert_called_once_with(reader=reader, settings=OCRSettings())
         configuration = json.loads(output.getvalue())["configuration"]
         self.assertEqual(configuration["reader"], "ppocrv5")
@@ -160,8 +162,157 @@ class OcrEvalTests(unittest.TestCase):
             ["--reader", "ppocrv5"],
             ["--reader", "florence2", "--model-dir", str(self.root), "--det-db-thresh", "0.1"],
             ["--model-dir", str(self.root)],
+            ["--model", "gemini-3.8-flash"],
+            ["--reader", "gemini", "--model-dir", str(self.root)],
+            ["--reader", "localvlm", "--model", "qwen3-vl"],
+            ["--max-regions-per-view", "-1"],
         )
         for options in invalid:
+            with (
+                self.subTest(options=options),
+                patch.object(ocr_eval, "DoorNumberOCR") as factory,
+                redirect_stderr(StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                ocr_eval.main([str(manifest), "--allow-image-files", *options])
+            factory.assert_not_called()
+
+    def test_zero_regions_skips_crops(self):
+        ocr = ScriptedOcr({40: [reading("12", 0.6)]}, crop=[reading("12", 0.99)])
+
+        report = ocr_eval.evaluate_case(self.case(), base_dir=self.root, ocr=ocr, max_regions=0)
+
+        self.assertEqual(ocr.crop_calls, 0)
+        self.assertEqual(report["label_best_confidence"], 60)
+
+    def test_cli_vision_language_reader_reports_usage_and_model(self):
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps({"version": 1, "cases": [self.case()]}), encoding="utf-8")
+        reader = SimpleNamespace(
+            model="gemini-3.8-flash", usage=ReaderUsage(calls=3, input_tokens=2100)
+        )
+        ocr = ScriptedOcr({40: [reading("12", 0.99)]}, crop=[reading("7", 0.99)])
+        output = StringIO()
+        with (
+            patch.object(ocr_eval, "Config") as config,
+            patch.object(ocr_eval, "build_reader", return_value=reader) as build,
+            patch.object(ocr_eval, "DoorNumberOCR", return_value=ocr) as factory,
+            redirect_stdout(output),
+        ):
+            exit_code = ocr_eval.main(
+                [
+                    str(manifest),
+                    "--allow-image-files",
+                    "--reader",
+                    "gemini",
+                    "--upscale",
+                    "1",
+                    "--max-regions-per-view",
+                    "0",
+                    "--summary-only",
+                ]
+            )
+
+        self.assertEqual(exit_code, 0)
+        build.assert_called_once_with(
+            "gemini", None, model=None, model_url=None, config=config.return_value
+        )
+        factory.assert_called_once_with(reader=reader, settings=OCRSettings(upscale=1))
+        self.assertEqual(ocr.crop_calls, 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["configuration"]["reader_model"], "gemini-3.8-flash")
+        self.assertEqual(report["configuration"]["max_regions_per_view"], 0)
+        self.assertEqual(report["summary"]["reader_calls"], 3)
+        self.assertEqual(report["summary"]["reader_input_tokens"], 2100)
+        self.assertEqual(report["summary"]["label_read"], 1)
+
+    def test_cli_workers_run_cases_in_parallel_for_vision_language_readers(self):
+        manifest = self.root / "manifest.json"
+        cases = [dict(self.case(), id=f"c{index:04d}") for index in range(1, 5)]
+        manifest.write_text(json.dumps({"version": 1, "cases": cases}), encoding="utf-8")
+        reader = SimpleNamespace(model="gemini-3.8-flash", usage=ReaderUsage())
+        ocr = ScriptedOcr({40: [reading("12", 0.99)], 41: [reading("12", 0.99)]})
+        output = StringIO()
+        with (
+            patch.object(ocr_eval, "Config"),
+            patch.object(ocr_eval, "build_reader", return_value=reader),
+            patch.object(ocr_eval, "DoorNumberOCR", return_value=ocr),
+            redirect_stdout(output),
+        ):
+            exit_code = ocr_eval.main(
+                [str(manifest), "--allow-image-files", "--reader", "gemini", "--workers", "3"]
+            )
+
+        self.assertEqual(exit_code, 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["configuration"]["workers"], 3)
+        self.assertEqual(report["summary"]["scored"], 4)
+        self.assertEqual(report["summary"]["label_at_threshold_2plus"], 4)
+        self.assertEqual([case["id"] for case in report["cases"]], [case["id"] for case in cases])
+
+    def run_with_checkpoint(self, manifest, checkpoint, ocr, *extra):
+        output, errors = StringIO(), StringIO()
+        with (
+            patch.object(ocr_eval, "DoorNumberOCR", return_value=ocr),
+            redirect_stdout(output),
+            redirect_stderr(errors),
+        ):
+            exit_code = ocr_eval.main(
+                [str(manifest), "--allow-image-files", "--checkpoint", str(checkpoint), *extra]
+            )
+        return exit_code, output.getvalue()
+
+    def test_cli_checkpoint_skips_cases_finished_by_an_earlier_run(self):
+        manifest = self.root / "manifest.json"
+        cases = [dict(self.case(), id=f"c{index:04d}") for index in range(1, 4)]
+        manifest.write_text(json.dumps({"version": 1, "cases": cases}), encoding="utf-8")
+        checkpoint = self.root / "progress" / "dev.jsonl"
+        first = ScriptedOcr({40: [reading("12", 0.99)]})
+        exit_code, output = self.run_with_checkpoint(manifest, checkpoint, first)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(json.loads(output)["summary"]["cases_from_checkpoint"], 0)
+        lines = checkpoint.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 4)  # the header and one report per case
+        self.assertNotIn('"label"', checkpoint.read_text(encoding="utf-8"))
+        # The earlier run stopped while writing the third case.
+        checkpoint.write_text("\n".join(lines[:3]) + '\n{"id": "c00', encoding="utf-8")
+
+        class CountingOcr(ScriptedOcr):
+            calls = 0
+
+            def extract_observations(self, image):
+                CountingOcr.calls += 1
+                return super().extract_observations(image)
+
+        exit_code, output = self.run_with_checkpoint(
+            manifest, checkpoint, CountingOcr({40: [reading("99", 0.99)]})
+        )
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(CountingOcr.calls, 3)  # only the third case's three frames
+        report = json.loads(output)
+        self.assertEqual(report["summary"]["cases_from_checkpoint"], 2)
+        self.assertEqual(report["summary"]["label_read"], 2)
+        self.assertEqual(len(checkpoint.read_text(encoding="utf-8").splitlines()), 4)
+
+    def test_cli_checkpoint_from_other_settings_is_rejected(self):
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps({"version": 1, "cases": [self.case()]}), encoding="utf-8")
+        checkpoint = self.root / "dev.jsonl"
+        ocr = ScriptedOcr({40: [reading("12", 0.99)]})
+        self.assertEqual(self.run_with_checkpoint(manifest, checkpoint, ocr)[0], 0)
+        with self.assertRaises(SystemExit):
+            self.run_with_checkpoint(manifest, checkpoint, ocr, "--confidence-threshold", "90")
+        manifest.write_text(
+            json.dumps({"version": 1, "cases": [self.case(label="14")]}), encoding="utf-8"
+        )
+        with self.assertRaises(SystemExit):
+            self.run_with_checkpoint(manifest, checkpoint, ocr)
+
+    def test_cli_workers_need_a_vision_language_reader(self):
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps({"version": 1, "cases": [self.case()]}), encoding="utf-8")
+        for options in (["--workers", "2"], ["--reader", "gemini", "--workers", "17"]):
             with (
                 self.subTest(options=options),
                 patch.object(ocr_eval, "DoorNumberOCR") as factory,
