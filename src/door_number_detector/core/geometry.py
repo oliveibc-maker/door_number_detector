@@ -6,7 +6,9 @@ are compass degrees (0 = north, 90 = east), as the Street View API uses them.
 """
 
 import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import TypeVar
 
 METRES_PER_DEGREE_LATITUDE = 111_320.0
 # A ray closer than this to the facade direction meets the facade line far away and
@@ -16,6 +18,8 @@ MIN_FACADE_ANGLE_DEGREES = 15.0
 MIN_TRIANGULATION_ANGLE_DEGREES = 10.0
 
 Point = tuple[float, float]
+Left = TypeVar("Left")
+Right = TypeVar("Right")
 
 
 @dataclass(frozen=True)
@@ -157,3 +161,116 @@ def across_axis(point: Point, axis_point: Point, axis_bearing: float) -> float:
 
 def distance(first: Point, second: Point) -> float:
     return math.hypot(first[0] - second[0], first[1] - second[1])
+
+
+def implied_width_m(angular_width: float, distance_m: float) -> float:
+    """Width of something facing the camera that spans `angular_width` degrees at
+    `distance_m` metres."""
+    if not 0 <= angular_width < 180:
+        raise ValueError("angular_width must be in [0, 180)")
+    if not (math.isfinite(distance_m) and distance_m >= 0):
+        raise ValueError("distance_m must be zero or positive")
+    return 2 * distance_m * math.tan(math.radians(angular_width) / 2)
+
+
+def robust_median(values: Sequence[float], weights: Sequence[float] | None = None) -> float | None:
+    """Median of the finite values, optionally weighted; None when nothing is left.
+
+    When exactly half of the weight lies on each side of a gap, the two values around it
+    are averaged, so equal weights give the ordinary median.
+    """
+    if weights is None:
+        weights = [1.0] * len(values)
+    if len(weights) != len(values):
+        raise ValueError("weights must match values")
+    if any(not (math.isfinite(weight) and weight >= 0) for weight in weights):
+        raise ValueError("weights must be finite and zero or positive")
+    pairs = sorted(
+        (value, weight)
+        for value, weight in zip(values, weights)
+        if math.isfinite(value) and weight > 0
+    )
+    if not pairs:
+        return None
+    half = sum(weight for _, weight in pairs) / 2
+    cumulative = 0.0
+    for index, (value, weight) in enumerate(pairs):
+        cumulative += weight
+        if math.isclose(cumulative, half):
+            return (value + pairs[index + 1][0]) / 2
+        if cumulative > half:
+            return value
+    return pairs[-1][0]
+
+
+def theil_sen(
+    points: Sequence[Point], weights: Sequence[float] | None = None
+) -> tuple[float, float] | None:
+    """Slope and offset of a robust line y = slope * x + offset through (x, y) points.
+
+    The slope is the median slope over all pairs of points with different x, and the
+    offset the median of y - slope * x, so a minority of wild points does not move the
+    line. With weights, a pair counts with the product of its two weights. None when no
+    two points differ in x.
+    """
+    if weights is None:
+        weights = [1.0] * len(points)
+    if len(weights) != len(points):
+        raise ValueError("weights must match points")
+    slopes: list[float] = []
+    pair_weights: list[float] = []
+    for index, (x, y) in enumerate(points):
+        for other in range(index + 1, len(points)):
+            other_x, other_y = points[other]
+            if other_x != x:
+                slopes.append((other_y - y) / (other_x - x))
+                pair_weights.append(weights[index] * weights[other])
+    slope = robust_median(slopes, pair_weights)
+    if slope is None:
+        return None
+    offset = robust_median([y - slope * x for x, y in points], weights)
+    return None if offset is None else (slope, offset)
+
+
+def align_ordered(
+    left: Sequence[Left],
+    right: Sequence[Right],
+    cost: Callable[[Left, Right], float],
+    skip_cost: float,
+) -> list[tuple[int, int]]:
+    """Order-preserving matching of two sequences with the lowest total cost.
+
+    This is the Needleman-Wunsch recursion: each item is either matched to one item of
+    the other sequence or skipped for `skip_cost`, and matches never cross. `cost` gives
+    the cost of matching two items, zero or positive, or `math.inf` when they cannot be
+    matched. Returns (left index, right index) pairs in order. Where matching a pair
+    costs the same as skipping it, the pair is matched.
+    """
+    if not (math.isfinite(skip_cost) and skip_cost >= 0):
+        raise ValueError("skip_cost must be finite and zero or positive")
+    match, skip_left, skip_right = 0, 1, 2
+    total = [[column * skip_cost for column in range(len(right) + 1)]]
+    steps: list[list[int]] = [[skip_right] * (len(right) + 1)]
+    for row, left_item in enumerate(left, start=1):
+        total.append([row * skip_cost] + [0.0] * len(right))
+        steps.append([skip_left] * (len(right) + 1))
+        for column, right_item in enumerate(right, start=1):
+            pair_cost = cost(left_item, right_item)
+            if not pair_cost >= 0:
+                raise ValueError("cost must be zero, positive or infinite")
+            total[row][column], steps[row][column] = min(
+                (total[row - 1][column - 1] + pair_cost, match),
+                (total[row - 1][column] + skip_cost, skip_left),
+                (total[row][column - 1] + skip_cost, skip_right),
+            )
+    pairs: list[tuple[int, int]] = []
+    row, column = len(left), len(right)
+    while row and column:
+        step = steps[row][column]
+        if step == match:
+            pairs.append((row - 1, column - 1))
+        if step != skip_right:
+            row -= 1
+        if step != skip_left:
+            column -= 1
+    return pairs[::-1]
