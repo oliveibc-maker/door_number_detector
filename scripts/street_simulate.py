@@ -68,6 +68,7 @@ def simulate(
     streets: int,
     targets: int,
     database_records: bool = True,
+    record_error_m: tuple[tuple[float, float], tuple[float, float]] | None = None,
 ) -> dict[str, object]:
     """`core.street_eval`'s summary over `targets` doors of each of `streets` streets."""
     reports = []
@@ -78,6 +79,7 @@ def simulate(
             camera_m=camera_noise_m,
             target_along_m=target_offset_m[0],
             target_across_m=target_offset_m[1],
+            record_error_m=record_error_m,
         )
         inner = [i for i, door in enumerate(layout.doors) if abs(door.along) < TARGET_REACH_M]
         layout.random.shuffle(inner)
@@ -124,9 +126,23 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--no-records", action="store_true", help="without the street's numbered records"
     )
+    parser.add_argument(
+        "--record-error",
+        type=float,
+        nargs=4,
+        metavar=("ALONG_P50", "ALONG_P90", "ACROSS_P50", "ACROSS_P90"),
+        help="records off their doors with these sizes, as measured, instead of --target-offset",
+    )
     args = parser.parse_args(argv)
     if not 1 <= args.streets <= 500 or not 1 <= args.targets <= 30:
         parser.error("--streets must be 1 to 500 and --targets 1 to 30")
+    measured = None
+    if args.record_error is not None:
+        along, along_high, across, across_high = args.record_error
+        if not (0 <= along <= along_high and 0 <= across <= across_high):
+            parser.error("--record-error needs 0 <= p50 <= p90 for along and across")
+        measured = ((along, along_high), (across, across_high))
+        args.target_offset = [(0.0, 0.0)]
     print("correct / wrong (wrong share of answered) at each margin factor k")
     heading = " | ".join(f"{f'k = {k:g}':^16}" for k in K_VALUES)
     print(f"{'mode':6} {'camera':>6} {'target':>8} {'scored':>6} | {heading}")
@@ -140,9 +156,11 @@ def main(argv=None) -> int:
                     streets=args.streets,
                     targets=args.targets,
                     database_records=not args.no_records,
+                    record_error_m=measured,
                 )
+                target = "measured" if measured else f"{offset[0]:g}/{offset[1]:g}m"
                 print(
-                    f"{mode:6} {f'{noise:g}m':>6} {f'{offset[0]:g}/{offset[1]:g}m':>8} "
+                    f"{mode:6} {f'{noise:g}m':>6} {target:>8} "
                     f"{summary['scored']:6d} | {_row(summary)}",
                     flush=True,
                 )

@@ -51,6 +51,10 @@ class Settings:
     record_noise_m: float = 0.5
     database_bias_m: tuple[float, float] = (0.0, 0.0)  # (across, along)
     report_road_heading: bool = False
+    # ((along p50, along p90), (across p50, across p90)): how far records, targets and
+    # numbered ones alike, are off their doors, as measured on real data. Replaces the
+    # target offsets and the record noise.
+    record_error_m: tuple[tuple[float, float], tuple[float, float]] | None = None
     noise: Noise = Noise()
 
 
@@ -71,6 +75,19 @@ class Panorama:
     pano_id: str
     true: tuple[float, float]  # (across, along)
     recorded: tuple[float, float]
+
+
+def record_error(chance: random.Random, quantiles: tuple[float, float]) -> float:
+    """A signed offset whose size has the given median and 90th percentile, with a tail
+    reaching 1.45 times the latter."""
+    median, high = quantiles
+    knots = ((0.0, 0.0), (0.5, median), (0.9, high), (1.0, 1.45 * high))
+    share = chance.random()
+    for (below, low), (above, top) in zip(knots, knots[1:]):
+        if share <= above:
+            break
+    size = low + (top - low) * (share - below) / (above - below)
+    return size * chance.choice((-1.0, 1.0))
 
 
 def _signed(degrees: float) -> float:
@@ -233,14 +250,23 @@ class Street:
                 records.append({"text": door.number, "confidence": 0.99, "box": found[0]})
         return records
 
-    def target(self, index: int) -> tuple[float, float]:
-        """The (across, along) coordinate the database holds for a door."""
-        door, noise = self.doors[index], self.settings.noise
-        chance = random.Random(f"{self.settings.seed}/target/{index}")
+    def _record(self, door: Door, key: str, spread: tuple[float, float]) -> tuple[float, float]:
+        """The (across, along) coordinate the database holds for a door, off it by up to
+        `spread` (across, along) unless the settings give a measured error."""
+        chance = random.Random(f"{self.settings.seed}/{key}")
+        if self.settings.record_error_m is None:
+            across, along = (chance.uniform(-limit, limit) for limit in spread)
+        else:
+            along_error, across_error = self.settings.record_error_m
+            across = record_error(chance, across_error)
+            along = record_error(chance, along_error)
         bias = self.settings.database_bias_m
-        return (
-            door.across + bias[0] + chance.uniform(-noise.target_across_m, noise.target_across_m),
-            door.along + bias[1] + chance.uniform(-noise.target_along_m, noise.target_along_m),
+        return door.across + bias[0] + across, door.along + bias[1] + along
+
+    def target(self, index: int) -> tuple[float, float]:
+        noise = self.settings.noise
+        return self._record(
+            self.doors[index], f"target/{index}", (noise.target_across_m, noise.target_along_m)
         )
 
     def case(
@@ -317,15 +343,13 @@ class Street:
     def records(self, *, exclude: int | None = None) -> list[tuple[float, float, tuple[str, ...]]]:
         """(latitude, longitude, numbers) of the street's numbered database records,
         without the record being answered."""
+        noise = self.settings.record_noise_m
         points = []
-        bias, noise = self.settings.database_bias_m, self.settings.record_noise_m
         for index, door in enumerate(self.doors):
             if door.number is None or index == exclude:
                 continue
-            chance = random.Random(f"{self.settings.seed}/record/{index}")
             position = self.latitude_longitude(
-                door.across + bias[0] + chance.uniform(-noise, noise),
-                door.along + bias[1] + chance.uniform(-noise, noise),
+                *self._record(door, f"record/{index}", (noise, noise))
             )
             points.append((*position, (door.number,)))
         return points
