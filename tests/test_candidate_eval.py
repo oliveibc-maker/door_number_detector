@@ -177,6 +177,16 @@ class CandidateEvalTests(unittest.TestCase):
 
         self.assertIn("--rerun-ocr", error.getvalue())
 
+    def test_recorded_mode_passes_over_wide_door_tiles(self):
+        cases = json.loads(self.manifest.read_text(encoding="utf-8"))["cases"]
+        cases[0]["frames"].append({"heading": 0, "fov": 40, "task": "doors", "doors": []})
+        self.manifest.write_text(json.dumps({"version": 1, "cases": cases}), encoding="utf-8")
+
+        code, output = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["summary"]["candidates_per_case"], {"p50": 3, "p90": 3})
+
     def test_rerun_uses_stored_images(self):
         cases = json.loads(self.manifest.read_text(encoding="utf-8"))["cases"][:1]
         for index, item in enumerate(cases[0]["frames"]):

@@ -389,6 +389,112 @@ class GatewayReaderTests(unittest.TestCase):
         self.assertIsNone(retries.allowed_methods)
 
 
+def door(box, **changes):
+    return {"box_2d": box, "kind": "door", "number_visible": "yes", "number_text": " 12 "} | changes
+
+
+class DoorRecordsTests(unittest.TestCase):
+    def test_boxes_become_unit_boxes_sorted_from_the_left(self):
+        records, dropped = vlm_reader.door_records(
+            {"doors": [door([300, 600, 900, 700]), door([200, 100, 800, 250], kind="gate")]}
+        )
+
+        self.assertEqual(dropped, 0)
+        self.assertEqual([record["kind"] for record in records], ["gate", "door"])
+        for actual, expected in zip(records[0]["box"], (0.1, 0.2, 0.15, 0.6), strict=True):
+            self.assertAlmostEqual(actual, expected)
+        self.assertEqual(records[1]["number_text"], "12")
+
+    def test_malformed_entries_are_dropped_and_odd_values_defaulted(self):
+        payload = {
+            "doors": [
+                door([0, 0, 10]),
+                door([0, 500, 900, 500]),
+                door([0, 0, 10, True]),
+                "door",
+                door(
+                    [-5, 900, 2000, 1200],
+                    kind="window",
+                    number_visible="maybe",
+                    number_text="x" * 40,
+                ),
+                door([0, 0, 10, 10], number_text=7),
+            ]
+        }
+
+        records, dropped = vlm_reader.door_records(payload)
+
+        self.assertEqual(dropped, 4)
+        edge = records[1]
+        self.assertEqual(
+            (edge["kind"], edge["number_visible"], edge["number_text"]), ("other", "unsure", "")
+        )
+        self.assertLessEqual(edge["box"][0] + edge["box"][2], 1.0)
+        self.assertEqual(edge["box"][1], 0.0)
+        self.assertEqual(records[0]["number_text"], "")
+
+    def test_too_many_doors_are_truncated(self):
+        payload = {"doors": [door([0, 0, 10, 10])] * (vlm_reader.MAX_DOORS + 2)}
+        records, dropped = vlm_reader.door_records(payload)
+        self.assertEqual((len(records), dropped), (vlm_reader.MAX_DOORS, 2))
+
+    def test_payloads_without_a_door_list_give_nothing(self):
+        self.assertEqual(vlm_reader.door_records({"plates": []}), ([], 0))
+        self.assertEqual(vlm_reader.door_records([]), ([], 0))
+
+
+class GatewayDoorTests(unittest.TestCase):
+    IMAGE = np.zeros((8, 8, 3), dtype=np.uint8)
+
+    def reader(self, *responses):
+        session = FakeGatewaySession(*responses)
+        return vlm_reader.GatewayReader(
+            "https://gateway.example", "synthetic-key", session=session
+        ), session
+
+    def test_asks_for_every_entrance_with_the_door_schema(self):
+        answer = {"doors": [door([350, 200, 850, 400], number_visible="no", number_text="")]}
+        reader, session = self.reader(gateway_answer(json.dumps(answer)))
+
+        records = reader.doors(self.IMAGE)
+
+        self.assertEqual([record["kind"] for record in records], ["door"])
+        request = session.posts[0][1]["json"]
+        schema = request["response_format"]["json_schema"]
+        self.assertEqual((schema["name"], schema["strict"]), ("doors", True))
+        self.assertEqual(schema["schema"], vlm_reader.DOOR_SCHEMA)
+        text = request["messages"][0]["content"][1]["text"]
+        self.assertIn("box_2d as [ymin, xmin, ymax, xmax]", text)
+        self.assertIn("Do not list windows", text)
+        self.assertEqual(request["reasoning_effort"], "low")
+
+    def test_a_refusal_and_a_malformed_answer_list_nothing_and_are_counted(self):
+        reader, _ = self.reader(
+            gateway_answer(None, refusal="no"),
+            gateway_answer('{"doors": [{'),
+            gateway_answer(json.dumps({"doors": [door([0, 0, 0, 0])]})),
+        )
+
+        for _ in range(3):
+            self.assertEqual(reader.doors(self.IMAGE), [])
+
+        self.assertEqual(reader.usage.calls, 3)
+        self.assertEqual(reader.usage.refusals, 1)
+        self.assertEqual(reader.usage.invalid_responses, 1)
+        self.assertEqual(reader.usage.doors_dropped, 1)
+        self.assertEqual(reader.usage.as_dict()["reader_doors_dropped"], 1)
+
+    def test_gateway_failures_are_raised_without_details(self):
+        reader, _ = self.reader((500, {"error": {"message": "secret"}}))
+        with self.assertRaisesRegex(vlm_reader.GatewayError, "^HTTP 500$"):
+            reader.doors(self.IMAGE)
+
+    def test_images_become_blue_green_red_arrays(self):
+        array = vlm_reader.bgr_array(Image.new("RGB", (3, 2), (10, 20, 30)))
+        self.assertEqual(array.shape, (2, 3, 3))
+        self.assertEqual(list(array[0, 0]), [30, 20, 10])
+
+
 class BuildReaderTests(unittest.TestCase):
     def test_gateway_reader_takes_its_settings_from_the_configuration(self):
         config = SimpleNamespace(

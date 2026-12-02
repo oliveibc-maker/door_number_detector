@@ -1,8 +1,10 @@
-"""Vision-language model readers for door-number plates.
+"""Vision-language model readers for door-number plates and doors.
 
 The readers return PaddleOCR 2.x shaped lines (`[[[polygon, (text, confidence)], ...]]`),
 so `DoorNumberOCR` wraps them like every reader in `core.ocr_backends`. The model is
 asked for every house or door number in the tile with a box and a legibility flag.
+`GatewayReader.doors` asks instead for every entrance in a wide tile, for the door
+inventory of docs/agents/door-sequence-plan.md.
 Each model is asked for boxes in the convention it was trained on, both on a 0-1000
 scale: Gemini's and Gemma's `box_2d` is `[ymin, xmin, ymax, xmax]`, Qwen-VL's `bbox_2d`
 is `[x1, y1, x2, y2]`. They are converted to pixels here. Confidence is categorical: a
@@ -50,6 +52,9 @@ BOX_SCALE = 1000
 LEGIBLE_CONFIDENCE = 0.99
 UNCLEAR_CONFIDENCE = 0.70
 SURFACES = ("door", "gate", "wall", "mailbox", "other")
+DOOR_KINDS = ("door", "gate", "garage", "shop", "other")
+VISIBILITY = ("yes", "no", "unsure")
+MAX_DOORS = 40
 # Gemini finish reasons that mean the model declined to answer.
 BLOCKED_FINISH_REASONS = {
     "SAFETY",
@@ -108,6 +113,36 @@ def _instruction(box: str) -> str:
 
 PLATE_SCHEMA = _plate_schema("box_2d", bounded=False)
 INSTRUCTION = _instruction("box_2d as [ymin, xmin, ymax, xmax]")
+DOOR_INSTRUCTION = (
+    "This is a street-level photo of building fronts. List every entrance you can see, "
+    "from left to right: house doors, gates, garage doors and shop entrances. For each "
+    f"one give its box_2d as [ymin, xmin, ymax, xmax] normalized to 0-{BOX_SCALE} "
+    "covering the whole door or gate including its frame, its kind, whether a house "
+    "number is visible on or beside it, and that number's text if you can read it, "
+    "otherwise an empty string. Do not list windows, balconies, vehicles or openings in "
+    "fences without a gate. Return an empty list when there is none."
+)
+DOOR_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "doors": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "box_2d": {"type": "array", "items": {"type": "integer"}},
+                    "kind": {"type": "string", "enum": list(DOOR_KINDS)},
+                    "number_visible": {"type": "string", "enum": list(VISIBILITY)},
+                    "number_text": {"type": "string"},
+                },
+                "required": ["box_2d", "kind", "number_visible", "number_text"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["doors"],
+    "additionalProperties": False,
+}
 # Box conventions of the local model families: (key, order as written, x comes first).
 BOX_FORMATS = {
     "qwen": ("bbox_2d", "[x1, y1, x2, y2]", True),
@@ -128,6 +163,7 @@ class ReaderUsage:
     refusals: int = 0
     invalid_responses: int = 0
     plates_dropped: int = 0
+    doors_dropped: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {f"reader_{key}": value for key, value in asdict(self).items()}
@@ -146,6 +182,26 @@ def encode_jpeg(image: Image.Image, *, max_side: int = MAX_SIDE, quality: int = 
     buffer = BytesIO()
     rgb.save(buffer, format="JPEG", quality=quality)
     return buffer.getvalue()
+
+
+def _box_edges(box: object, *, x_first: bool) -> tuple[float, float, float, float] | None:
+    """(left, top, right, bottom) of a model box, clipped to the 0-1000 scale; None when
+    it is not four finite numbers or has no area."""
+    if (
+        not isinstance(box, list)
+        or len(box) != 4
+        or any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in box)
+        or any(not math.isfinite(value) for value in box)
+    ):
+        return None
+    clipped = [min(BOX_SCALE, max(0, float(value))) for value in box]
+    if x_first:
+        left, top, right, bottom = clipped
+    else:
+        top, left, bottom, right = clipped
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right, bottom
 
 
 def plate_lines(
@@ -171,26 +227,16 @@ def plate_lines(
             dropped += 1
             continue
         text = item.get("text")
-        box = item.get(box_key)
+        edges = _box_edges(item.get(box_key), x_first=x_first)
         if (
             not isinstance(text, str)
             or not text.strip()
             or len(text.strip()) > MAX_TEXT_LENGTH
-            or not isinstance(box, list)
-            or len(box) != 4
-            or any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in box)
-            or any(not math.isfinite(value) for value in box)
+            or edges is None
         ):
             dropped += 1
             continue
-        clipped = [min(BOX_SCALE, max(0, float(value))) for value in box]
-        if x_first:
-            left, top, right, bottom = clipped
-        else:
-            top, left, bottom, right = clipped
-        if right <= left or bottom <= top:
-            dropped += 1
-            continue
+        left, top, right, bottom = edges
         confidence = LEGIBLE_CONFIDENCE if item.get("legible") is True else UNCLEAR_CONFIDENCE
         points = [
             [left * width / BOX_SCALE, top * height / BOX_SCALE],
@@ -201,6 +247,48 @@ def plate_lines(
         lines.append([points, (text.strip(), confidence)])
     dropped += max(0, len(payload["plates"]) - MAX_PLATES)
     return lines, dropped
+
+
+def door_records(payload: object) -> tuple[list[dict[str, object]], int]:
+    """Convert the model's doors into records with a `[left, top, width, height]` box on
+    a 0-1 scale, sorted by their left edge; returns (records, dropped_count).
+
+    Entries with a malformed box or no area are dropped. An unknown kind or visibility
+    becomes "other" or "unsure", and overlong number text is cleared.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("doors"), list):
+        return [], 0
+    records: list[tuple[float, dict[str, object]]] = []
+    dropped = 0
+    for item in payload["doors"][:MAX_DOORS]:
+        edges = _box_edges(item.get("box_2d"), x_first=False) if isinstance(item, dict) else None
+        if edges is None:
+            dropped += 1
+            continue
+        left, top, right, bottom = (value / BOX_SCALE for value in edges)
+        kind = item.get("kind")
+        visible = item.get("number_visible")
+        text = item.get("number_text")
+        text = text.strip() if isinstance(text, str) else ""
+        records.append(
+            (
+                left,
+                {
+                    # min() keeps a rounding error from pushing the box off the image.
+                    "box": [left, top, min(right - left, 1 - left), min(bottom - top, 1 - top)],
+                    "kind": kind if kind in DOOR_KINDS else "other",
+                    "number_visible": visible if visible in VISIBILITY else "unsure",
+                    "number_text": text if len(text) <= MAX_TEXT_LENGTH else "",
+                },
+            )
+        )
+    dropped += max(0, len(payload["doors"]) - MAX_DOORS)
+    return [record for _, record in sorted(records, key=lambda item: item[0])], dropped
+
+
+def bgr_array(image: Image.Image) -> np.ndarray:
+    """An image as the blue-green-red array the readers take."""
+    return np.ascontiguousarray(np.asarray(image.convert("RGB"))[:, :, ::-1])
 
 
 def _parse_json(text: str) -> object | None:
@@ -461,7 +549,8 @@ def _gateway_status(response) -> str:
 
 
 class GatewayReader:
-    """Read plates with a vision model behind an OpenAI-compatible gateway (LiteLLM)."""
+    """Read plates and doors with a vision model behind an OpenAI-compatible gateway
+    (LiteLLM)."""
 
     def __init__(
         self,
@@ -512,6 +601,27 @@ class GatewayReader:
 
     def ocr(self, image: np.ndarray) -> list[list[Line]]:
         rgb = _rgb(image)
+        payload, refused, usage = self._ask(rgb, self.instruction, "plates", self.schema)
+        lines, dropped = (
+            plate_lines(payload, rgb.width, rgb.height, box_key=self.box_key, x_first=self.x_first)
+            if payload is not None
+            else ([], 0)
+        )
+        self._count(usage, refused=refused, payload=payload, plates_dropped=dropped)
+        return [lines]
+
+    def doors(self, image: np.ndarray) -> list[dict[str, object]]:
+        """Every entrance the model lists in a wide tile, as `door_records`."""
+        payload, refused, usage = self._ask(_rgb(image), DOOR_INSTRUCTION, "doors", DOOR_SCHEMA)
+        records, dropped = door_records(payload) if payload is not None else ([], 0)
+        self._count(usage, refused=refused, payload=payload, doors_dropped=dropped)
+        return records
+
+    def _ask(
+        self, rgb: Image.Image, instruction: str, name: str, schema: dict[str, object]
+    ) -> tuple[object | None, bool, dict]:
+        """(answer as JSON or None, whether the model declined, token usage) for one image
+        and instruction; transport and HTTP failures raise GatewayError."""
         encoded = base64.standard_b64encode(encode_jpeg(rgb, max_side=self.max_side)).decode(
             "ascii"
         )
@@ -520,7 +630,7 @@ class GatewayReader:
             "max_tokens": 4096,  # the name the gateway is known to take; includes the model's reasoning
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "plates", "strict": True, "schema": self.schema},
+                "json_schema": {"name": name, "strict": True, "schema": schema},
             },
             "messages": [
                 {
@@ -533,7 +643,7 @@ class GatewayReader:
                                 "detail": "high",
                             },
                         },
-                        {"type": "text", "text": self.instruction},
+                        {"type": "text", "text": instruction},
                     ],
                 }
             ],
@@ -569,16 +679,14 @@ class GatewayReader:
         except (KeyError, IndexError, TypeError, AttributeError):
             text, refused = None, False
         payload = _parse_json(text) if isinstance(text, str) and not refused else None
-        lines, dropped = (
-            plate_lines(payload, rgb.width, rgb.height, box_key=self.box_key, x_first=self.x_first)
-            if payload is not None
-            else ([], 0)
-        )
+        return payload, refused, usage
+
+    def _count(self, usage: dict, *, refused: bool, payload: object, **dropped: int) -> None:
         with self._lock:
             self.usage.calls += 1
             self.usage.input_tokens += int(usage.get("prompt_tokens", 0) or 0)
             self.usage.output_tokens += int(usage.get("completion_tokens", 0) or 0)
             self.usage.refusals += refused
             self.usage.invalid_responses += not refused and payload is None
-            self.usage.plates_dropped += dropped
-        return [lines]
+            for name, count in dropped.items():
+                setattr(self.usage, name, getattr(self.usage, name) + count)

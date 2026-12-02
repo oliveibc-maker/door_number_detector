@@ -18,7 +18,7 @@ from door_number_detector.core.guided import GuidedSearch
 from door_number_detector.core.ocr_backends import READERS, build_reader
 from door_number_detector.core.ocr_eval import stored_image_numbers
 from door_number_detector.core.parsing import parse_ocr_text
-from door_number_detector.core.replay import _LABELLED_CATEGORIES, _readings
+from door_number_detector.core.replay import _LABELLED_CATEGORIES, _readings, number_frames
 
 RULES = (
     "lookup",
@@ -168,11 +168,13 @@ def main(argv=None) -> int:
             return stored_image_numbers(case, base_dir=args.manifest.parent, ocr=ocr)
 
     else:
-        if any("ocr" not in frame for case in cases for frame in case.get("frames", [])):
+        if any(
+            "ocr" not in frame for case in cases for frame in number_frames(case.get("frames", []))
+        ):
             parser.error("frames lack recorded OCR; use --rerun-ocr --allow-image-files")
 
         def frame_numbers(case):
-            return [recorded_frame_numbers(frame) for frame in case["frames"]]
+            return [recorded_frame_numbers(frame) for frame in number_frames(case["frames"])]
 
     try:
         points = AddressPoints(args.address_db)

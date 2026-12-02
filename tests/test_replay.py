@@ -164,6 +164,15 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(report["model_attempts"], 0)
         self.assertEqual(report["billed_image_calls"], 0)
 
+    def test_wide_door_tiles_are_not_replayed_as_number_tiles(self):
+        case = fixture()
+        case["frames"].append({"heading": 90, "fov": 40, "pitch": -5, "task": "doors", "doors": []})
+
+        self.assertTrue(run_case(case)["correct"])
+        case["frames"] = case["frames"][1:]
+        with self.assertRaisesRegex(ValueError, "1 to 128 frames"):
+            run_case(case)
+
     def test_view_tolerance_finds_nearby_frame_and_zero_tolerance_does_not(self):
         case = fixture()
         case["frames"][0]["heading"] = 91

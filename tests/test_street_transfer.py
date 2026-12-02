@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -153,7 +154,9 @@ class StreetTransferTests(unittest.TestCase):
         with redirect_stdout(output):
             code = street_transfer.main(["pack", str(self.manifest), "--output", str(self.archive)])
         self.assertEqual(code, 0)
-        self.assertEqual(set(json.loads(output.getvalue())), {"frames", "images", "bytes"})
+        self.assertEqual(
+            set(json.loads(output.getvalue())), {"frames", "images", "door_images", "bytes"}
+        )
         reader = SimpleNamespace(model="m", reasoning_effort="low", usage=ReaderUsage())
         ocr = FakeOCR(failing={41})
         ocr.reader = reader
@@ -170,6 +173,204 @@ class StreetTransferTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["missing"], 1)
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             street_transfer.main([*arguments, "--workers", "99"])
+
+
+DOOR = {"box": [0.1, 0.2, 0.3, 0.6], "kind": "door", "number_visible": "no", "number_text": ""}
+
+
+def drawn_door_record(**changes):
+    left, top, right, bottom = street_transfer.PROBE_DOOR
+    return DOOR | {"box": [left, top, right - left, bottom - top]} | changes
+
+
+class FakeDoorReader:
+    """Lists one door per tile, as wide as the image is; the probe gets `probe`."""
+
+    def __init__(self, *, probe=None, failing=()):
+        self.model, self.reasoning_effort = "m", "low"
+        self.usage = ReaderUsage()
+        self.probe = [drawn_door_record()] if probe is None else probe
+        self.failing = set(failing)
+        self.widths = []
+
+    def doors(self, image):
+        width = image.shape[1]
+        if width == 640:
+            if isinstance(self.probe, Exception):
+                raise self.probe
+            return self.probe
+        self.widths.append(width)
+        if width in self.failing:
+            raise GatewayError("HTTP 500")
+        return [DOOR | {"number_text": str(width)}]
+
+
+class DoorTransferTests(unittest.TestCase):
+    """A capture whose number tiles are read already, with two wide door tiles added."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.capture = self.root / "capture"
+        (self.capture / "cases").mkdir(parents=True)
+        camera = {"latitude": 41.5, "longitude": -8.5, "pano_id": "pano"}
+        read = {"text": "9", "confidence": 0.99, "box": [0.1, 0.1, 0.2, 0.2]}
+        frames = []
+        for width, task in ((41, None), (51, "doors"), (52, "doors")):
+            name = f"cases/{width}.png"
+            Image.new("RGB", (width, 40), "white").save(self.capture / name)
+            frame = {"camera": camera, "heading": width, "fov": 20, "image": name}
+            if task is None:
+                frame["ocr"] = [read]
+            else:
+                frame |= {"task": task, "fov": 40, "doors": [], "unread": True}
+            frames.append(frame)
+        self.manifest = self.capture / "manifest-luna.json"
+        case = {"id": "c0001", "category": "visible", "label": "9", "camera": camera}
+        self.manifest.write_text(
+            json.dumps({"version": 1, "cases": [case | {"frames": frames}]}), encoding="utf-8"
+        )
+        self.archive = self.root / "doors.zip"
+        self.readings = self.root / "doors.jsonl"
+        self.merged = self.capture / "manifest-step3.json"
+
+    def read(self, reader):
+        ocr = FakeOCR()
+        ocr.reader = reader
+        with redirect_stdout(StringIO()):
+            result = street_transfer.read(
+                self.archive, self.readings, ocr=ocr, settings=SETTINGS, workers=1
+            )
+        return result, ocr
+
+    def frames(self, path):
+        return json.loads(path.read_text(encoding="utf-8"))["cases"][0]["frames"]
+
+    def test_door_tiles_travel_marked_and_come_back_as_doors(self):
+        packed = street_transfer.pack(self.manifest, self.archive, tasks=("doors",))
+        self.assertEqual((packed["frames"], packed["door_images"]), (2, 2))
+        with zipfile.ZipFile(self.archive) as archive:
+            for name in archive.namelist():
+                self.assertRegex(name, r"^[0-9a-f]{64}\.doors\.png$")
+
+        result, ocr = self.read(FakeDoorReader())
+
+        self.assertEqual((result["read_now"], result["door_images"]), (2, 2))
+        self.assertEqual(result["settings"]["tasks"], ["doors"])
+        self.assertEqual(ocr.widths, [])  # no number reading of a wide tile
+        merged = street_transfer.merge(self.manifest, self.readings, self.merged)
+        self.assertEqual((merged["frames"], merged["frames_left_as_they_were"]), (2, 1))
+        number, first, second = self.frames(self.merged)
+        self.assertEqual(number["ocr"][0]["text"], "9")
+        self.assertEqual(
+            [first["doors"][0]["number_text"], second["doors"][0]["number_text"]], ["51", "52"]
+        )
+        self.assertNotIn("unread", first)
+
+    def test_both_kinds_are_packed_by_default(self):
+        packed = street_transfer.pack(self.manifest, self.archive)
+
+        self.assertEqual((packed["images"], packed["door_images"]), (3, 2))
+        result, ocr = self.read(FakeDoorReader())
+        self.assertEqual(result["settings"]["tasks"], ["doors", "number"])
+        self.assertEqual(ocr.widths, [41])
+        merged = street_transfer.merge(self.manifest, self.readings, self.merged)
+        self.assertEqual(merged["frames_with_readings"], 3)
+
+    def test_an_unread_door_tile_stays_marked_and_can_be_read_later(self):
+        street_transfer.pack(self.manifest, self.archive, tasks=("doors",))
+        result, _ = self.read(FakeDoorReader(failing={52}))
+        self.assertEqual(result["missing"], 1)
+        with self.assertRaisesRegex(ValueError, "1 of 2 images have no reading"):
+            street_transfer.merge(self.manifest, self.readings, self.merged)
+        street_transfer.merge(self.manifest, self.readings, self.merged, allow_unread=1)
+        self.assertEqual(
+            [frame.get("unread", False) for frame in self.frames(self.merged)],
+            [False, False, True],
+        )
+        reader = FakeDoorReader()
+        result, _ = self.read(reader)
+        self.assertEqual((result["already_read"], reader.widths), (1, [52]))
+
+    def test_damaged_door_readings_are_refused(self):
+        street_transfer.pack(self.manifest, self.archive, tasks=("doors",))
+        self.read(FakeDoorReader())
+        lines = self.readings.read_text(encoding="utf-8").splitlines()
+        broken = json.loads(lines[1])
+        broken["doors"][0]["kind"] = "window"
+        self.readings.write_text(
+            "\n".join([lines[0], json.dumps(broken), *lines[2:]]), encoding="utf-8"
+        )
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            street_transfer.merge(self.manifest, self.readings, self.merged)
+
+    def test_a_capture_without_the_chosen_tiles_is_not_packed(self):
+        manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
+        manifest["cases"][0]["frames"] = manifest["cases"][0]["frames"][:1]
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "chosen tiles"):
+            street_transfer.pack(self.manifest, self.archive, tasks=("doors",))
+
+    def test_readings_files_from_before_door_tiles_still_merge(self):
+        digest = hashlib.sha256((self.capture / "cases/41.png").read_bytes()).hexdigest()
+        self.readings.write_text(
+            json.dumps({"settings": SETTINGS}) + "\n" + json.dumps({"sha256": digest, "ocr": []}),
+            encoding="utf-8",
+        )
+
+        merged = street_transfer.merge(self.manifest, self.readings, self.merged)
+
+        self.assertEqual((merged["frames"], merged["frames_left_as_they_were"]), (1, 2))
+
+    def command(self, reader, *extra):
+        ocr = FakeOCR()
+        ocr.reader = reader
+        output = StringIO()
+        with (
+            patch.object(street_transfer, "Config"),
+            patch.object(street_transfer, "build_reader", return_value=reader),
+            patch.object(street_transfer, "DoorNumberOCR", return_value=ocr),
+            redirect_stdout(output),
+        ):
+            code = street_transfer.main(
+                ["read", str(self.archive), "--output", str(self.readings), *extra]
+            )
+        return code, output.getvalue()
+
+    def test_door_tiles_are_read_only_after_the_drawn_door(self):
+        street_transfer.pack(self.manifest, self.archive, tasks=("doors",))
+        # Coordinates the wrong way round, as from a model that put x first.
+        left, top, right, bottom = street_transfer.PROBE_DOOR
+        swapped = drawn_door_record(box=[top, left, bottom - top, right - left])
+        for probe in ([swapped], [], GatewayError("HTTP 400")):
+            with self.subTest(probe=probe):
+                reader = FakeDoorReader(probe=probe)
+                code, output = self.command(reader)
+                self.assertEqual(code, 4)
+                self.assertFalse(json.loads(output)["door_probe"]["drawn_door_ok"])
+                self.assertEqual(reader.widths, [])
+                self.assertFalse(self.readings.exists())
+        reader = FakeDoorReader()
+        code, output = self.command(reader)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads(output.splitlines()[0])["door_probe"]["drawn_door_overlap"], 1.0
+        )
+        self.assertEqual(sorted(reader.widths), [51, 52])
+
+    def test_the_probe_can_be_skipped(self):
+        street_transfer.pack(self.manifest, self.archive, tasks=("doors",))
+        code, output = self.command(FakeDoorReader(probe=[]), "--skip-door-probe")
+        self.assertEqual(code, 0)
+        self.assertNotIn("door_probe", output)
+
+    def test_the_probe_picture_has_a_door_where_it_is_expected(self):
+        image = street_transfer.probe_door_image()
+        left, top, right, bottom = street_transfer.PROBE_DOOR
+        inside = image.getpixel((round((left + right) * 320), round((top + bottom) * 320)))
+        wall = image.getpixel((round((right + 0.1) * 640), round((top + 0.35) * 640)))
+        self.assertNotEqual(inside, wall)
 
 
 if __name__ == "__main__":

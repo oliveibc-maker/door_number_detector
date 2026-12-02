@@ -26,6 +26,9 @@ from door_number_detector.core.parsing import parse_ocr_text
 from door_number_detector.core.perception import LocalHTTPPerception
 
 _LABELLED_CATEGORIES = frozenset({"visible", "registry"})
+# What a stored frame was captured for; a frame without a task is a number tile.
+NUMBER_TASK = "number"
+DOOR_TASK = "doors"
 _DEFAULT_PLAN = SearchPlan()
 _OFF_AXIS_DEGREES = 30
 
@@ -81,6 +84,11 @@ def _camera(record):
     )
 
 
+def number_frames(frames):
+    """The frames whose readings are numbers; wide door tiles of street captures are not."""
+    return [frame for frame in frames if frame.get("task", NUMBER_TASK) == NUMBER_TASK]
+
+
 def _fingerprint(image):
     return image.size, hashlib.sha256(image.tobytes()).digest()
 
@@ -105,6 +113,8 @@ class ReplayScene:
         self.metadata_calls = 0
         self.missing: list[str] = []
         frames = case["frames"]
+        if isinstance(frames, list):
+            frames = number_frames(frames)
         if not isinstance(frames, list) or not 1 <= len(frames) <= 128:
             raise ValueError("replay requires 1 to 128 frames per case")
         for index, frame in enumerate(frames):

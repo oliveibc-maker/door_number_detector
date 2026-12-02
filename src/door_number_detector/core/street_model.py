@@ -42,7 +42,8 @@ from door_number_detector.core.geometry import (
 from door_number_detector.core.google_street_view import CameraPosition
 from door_number_detector.core.guided import GuidedSearch, GuidedView, _normalized_box
 from door_number_detector.core.panoramas import road_axis
-from door_number_detector.core.replay import _camera, _readings
+from door_number_detector.core.replay import DOOR_TASK, NUMBER_TASK, _camera, _readings
+from door_number_detector.core.vlm_reader import DOOR_KINDS, VISIBILITY
 
 # Constants fixed in the plan before any run on real data.
 PAIR_DISTANCE_M = 30.0
@@ -74,11 +75,7 @@ AXIS_MAX_ACROSS_M = 10.0
 AXIS_MAX_HEADING_DEGREES = 30.0
 CAMERA_HEIGHT_M = 2.4  # assumed; used by the ground-contact diagnostic only
 
-NUMBER_TASK = "number"
-DOOR_TASK = "doors"
-DOOR_KINDS = ("door", "gate", "garage", "shop", "other")
 PLATE_KIND = "plate"
-VISIBILITY = ("yes", "no", "unsure")
 SIDES = (1, -1)  # right and left of the road axis
 _SIMILAR_KINDS = ({"door", "shop"}, {"gate", "garage"})
 _CLIPPED = 0.005  # a box this close to a tile edge was cut by it
@@ -172,6 +169,9 @@ class StreetScene:
 
     def relative(self, bearing: float) -> float:
         return (bearing - self.axis_bearing) % 360
+
+    def includes(self, camera: CameraPosition) -> bool:
+        return _camera_key(camera) in self.cameras
 
 
 @dataclass(frozen=True)
@@ -505,25 +505,23 @@ def plate_observations(readings: Sequence[Reading]) -> list[DoorObservation]:
     return [item for items in panoramas.values() for item in _merge_within_panorama(items)]
 
 
-def street_scene(case) -> StreetScene:
-    """The street frame of a case. The road axis comes from the panoramas, never from the
-    target, and panoramas away from it (a side or parallel street) are left out."""
-    default_camera = _camera(case["camera"])
+def road_scene(
+    cameras: Sequence[CameraPosition],
+    *,
+    narrow_views: Mapping[object, tuple[GuidedView, ...]] | None = None,
+    has_imagery: bool = True,
+) -> StreetScene:
+    """The street frame of some panoramas, the first fixing its origin. The road axis
+    comes from the panoramas, never from a target, and those away from it (on a side or
+    parallel street) are left out."""
     found: dict[object, CameraPosition] = {}
-    for camera in [default_camera, *(_camera(record) for record in case.get("neighbors", []))]:
+    for camera in cameras:
         found.setdefault(_camera_key(camera), camera)
-    narrow: dict[object, list[GuidedView]] = defaultdict(list)
-    for item in case["frames"]:
-        camera = _camera(item["camera"]) if "camera" in item else default_camera
-        found.setdefault(_camera_key(camera), camera)
-        # A tile nobody read cannot show that a door carries no number.
-        if item.get("task", NUMBER_TASK) == NUMBER_TASK and not item.get("unread"):
-            narrow[_camera_key(camera)].append(_view(item))
-    frame = LocalFrame(default_camera.latitude, default_camera.longitude)
-    views = {key: tuple(value) for key, value in narrow.items()}
+    frame = LocalFrame(cameras[0].latitude, cameras[0].longitude)
+    views = narrow_views or {}
     axis = road_axis(list(found.values()))
     if axis is None:
-        return StreetScene(frame, (0.0, 0.0), 0.0, "none", {}, views, bool(case["frames"]))
+        return StreetScene(frame, (0.0, 0.0), 0.0, "none", {}, views, has_imagery)
     bearing, source = axis
     positions = {
         key: frame.to_xy(camera.latitude, camera.longitude) for key, camera in found.items()
@@ -532,14 +530,14 @@ def street_scene(case) -> StreetScene:
     centre = robust_median(list(offsets.values())) or 0.0
     normal = unit_vector(bearing + 90)
     axis_point = (centre * normal[0], centre * normal[1])
-    cameras = {}
+    on_road = {}
     for key, camera in found.items():
         turned = camera.road_heading is not None and (
             abs((camera.road_heading - bearing + 90) % 180 - 90) > AXIS_MAX_HEADING_DEGREES
         )
         if turned or abs(offsets[key] - centre) > AXIS_MAX_ACROSS_M:
             continue
-        cameras[key] = (
+        on_road[key] = (
             across_axis(positions[key], axis_point, bearing),
             along_axis(positions[key], axis_point, bearing),
         )
@@ -548,10 +546,40 @@ def street_scene(case) -> StreetScene:
         axis_point,
         bearing,
         source,
-        cameras,
+        on_road,
         views,
-        bool(case["frames"]),
-        len(found) - len(cameras),
+        has_imagery,
+        len(found) - len(on_road),
+    )
+
+
+def case_cameras(case) -> list[CameraPosition]:
+    """The panoramas a case records, nearest first: its camera, neighbours, and any
+    other camera of its frames."""
+    default_camera = _camera(case["camera"])
+    found: dict[object, CameraPosition] = {}
+    for camera in [
+        default_camera,
+        *(_camera(record) for record in case.get("neighbors", [])),
+        *(_camera(item["camera"]) for item in case["frames"] if "camera" in item),
+    ]:
+        found.setdefault(_camera_key(camera), camera)
+    return list(found.values())
+
+
+def street_scene(case) -> StreetScene:
+    """The street frame of a captured case."""
+    default_camera = _camera(case["camera"])
+    narrow: dict[object, list[GuidedView]] = defaultdict(list)
+    for item in case["frames"]:
+        camera = _camera(item["camera"]) if "camera" in item else default_camera
+        # A tile nobody read cannot show that a door carries no number.
+        if item.get("task", NUMBER_TASK) == NUMBER_TASK and not item.get("unread"):
+            narrow[_camera_key(camera)].append(_view(item))
+    return road_scene(
+        case_cameras(case),
+        narrow_views={key: tuple(value) for key, value in narrow.items()},
+        has_imagery=bool(case["frames"]),
     )
 
 

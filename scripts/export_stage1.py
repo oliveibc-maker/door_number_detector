@@ -32,7 +32,8 @@ def export(source: Path, target: Path) -> dict[str, int]:
             name = f"c{case_number:04d}-{len(frames) + 1:03d}{path.suffix.lower()}"
             files.append((path, name))
             entry = {"heading": frame["heading"], "image": name}
-            entry |= {key: frame[key] for key in ("pitch", "fov") if key in frame}
+            # The task keeps wide door tiles from being read as number tiles.
+            entry |= {key: frame[key] for key in ("pitch", "fov", "task") if key in frame}
             if "camera" in frame:
                 key = json.dumps(frame["camera"], sort_keys=True)
                 index = cameras.setdefault(key, len(cameras))
