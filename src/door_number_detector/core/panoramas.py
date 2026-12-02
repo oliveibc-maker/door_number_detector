@@ -6,8 +6,19 @@ adjacency list. Positions are kept, never printed.
 """
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
+from door_number_detector.core.geometry import (
+    LocalFrame,
+    Point,
+    across_axis,
+    bearing_of,
+    principal_bearing,
+)
+from door_number_detector.core.geometry import (
+    distance as point_distance,
+)
 from door_number_detector.core.google_street_view import (
     CameraPosition,
     NoImageryAvailable,
@@ -19,12 +30,54 @@ logger = logging.getLogger(__name__)
 PROBE_DISTANCES_M = (10, 20, 30, 40)
 MAX_PANORAMAS = 5
 MAX_DISTANCE_M = 45.0
+# Panoramas of one road lie within this distance of a line along it; two closer than the
+# spread say nothing about its direction.
+ROAD_HALF_WIDTH_M = 8.0
+ROAD_SPREAD_M = 5.0
 
 
 @dataclass(frozen=True)
 class Panorama:
     camera: CameraPosition
     distance_m: float  # from the target
+
+
+def road_axis(cameras: Sequence[CameraPosition]) -> tuple[float, str] | None:
+    """(compass bearing of the road, its source) for panoramas of one road.
+
+    The first reported road heading, else the line through the panorama positions. The
+    Static API metadata documents no heading, so on live captures it is the line. None
+    when neither exists; a target coordinate is never used.
+    """
+    for camera in cameras:
+        if camera.road_heading is not None:
+            return camera.road_heading % 360, "heading"
+    if not cameras:
+        return None
+    frame = LocalFrame(cameras[0].latitude, cameras[0].longitude)
+    points = [frame.to_xy(camera.latitude, camera.longitude) for camera in cameras]
+    bearing = principal_bearing(_largest_line(points))
+    return None if bearing is None else (bearing, "cameras")
+
+
+def _largest_line(points: list[Point]) -> list[Point]:
+    """The most points lying along one line through two of them, so that a panorama on a
+    side street does not turn the road. The nearest line wins a tie, then the first."""
+    best = points
+    best_score = (0, 0.0)
+    for index, first in enumerate(points):
+        for second in points[index + 1 :]:
+            if point_distance(first, second) < ROAD_SPREAD_M:
+                continue
+            bearing = bearing_of((second[0] - first[0], second[1] - first[1]))
+            offsets = [abs(across_axis(point, first, bearing)) for point in points]
+            inliers = [
+                point for point, offset in zip(points, offsets) if offset <= ROAD_HALF_WIDTH_M
+            ]
+            score = (len(inliers), -sum(min(offset, ROAD_HALF_WIDTH_M) for offset in offsets))
+            if score > best_score:
+                best, best_score = inliers, score
+    return best
 
 
 def discover_panoramas(

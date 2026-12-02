@@ -163,6 +163,30 @@ def distance(first: Point, second: Point) -> float:
     return math.hypot(first[0] - second[0], first[1] - second[1])
 
 
+def principal_bearing(points: Sequence[Point], *, min_spread_m: float = 5.0) -> float | None:
+    """Compass bearing, in [0, 180), of the line that best fits the points.
+
+    Total least squares: the direction of largest spread. None unless two points are at
+    least `min_spread_m` apart, as the direction of a tight cluster is noise.
+    """
+    widest = max(
+        (
+            distance(first, second)
+            for index, first in enumerate(points)
+            for second in points[index:]
+        ),
+        default=0.0,
+    )
+    if widest < min_spread_m:
+        return None
+    mean_x = sum(x for x, _ in points) / len(points)
+    mean_y = sum(y for _, y in points) / len(points)
+    sxx = sum((x - mean_x) ** 2 for x, _ in points)
+    syy = sum((y - mean_y) ** 2 for _, y in points)
+    sxy = sum((x - mean_x) * (y - mean_y) for x, y in points)
+    return (90 - math.degrees(math.atan2(2 * sxy, sxx - syy) / 2)) % 180
+
+
 def implied_width_m(angular_width: float, distance_m: float) -> float:
     """Width of something facing the camera that spans `angular_width` degrees at
     `distance_m` metres."""

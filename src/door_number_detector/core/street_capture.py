@@ -37,6 +37,10 @@ from door_number_detector.core.sources import read_excel_any
 TILE_FOV = 20
 TILE_OFFSETS = (0, -15, 15, -30, 30, -45, 45)
 TILE_PITCHES = (0, 12)
+# Wide tiles for the door inventory: they reach from the door tops down to the ground.
+DOOR_FOV = 40
+DOOR_PITCH = -5
+DOOR_OFFSETS = (-40, 0, 40)
 NEAR_CAMERA_M = 6.0
 MAX_IMAGES_PER_ADDRESS = 70
 MAX_ADDRESSES = 500
@@ -58,6 +62,15 @@ def tile_views(
         tile_fov=fov, tile_offsets=offsets, tile_pitches=pitches, near_camera_m=near_camera_m
     )
     return initial_views(camera, target, plan)
+
+
+def door_views(road_bearing: float) -> list[GuidedView]:
+    """Wide door tiles: three headings around each road-perpendicular bearing."""
+    return [
+        GuidedView((road_bearing + side + offset) % 360, DOOR_PITCH, DOOR_FOV)
+        for side in (90, -90)
+        for offset in DOOR_OFFSETS
+    ]
 
 
 def capture_plan(

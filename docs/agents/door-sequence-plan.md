@@ -306,6 +306,28 @@ so a street's panoramas are fetched once, and `OBSERVATION` reasons for the new 
 kinds. CSV columns, the database schema, the web API and the sweep default stay as they
 are until the gate passes. README and the flowcharts are updated at this step.
 
+## Implementation notes (WP2)
+
+Written while implementing, before any run on real data. Each item departs from the text
+above or fills a gap in it. Values chosen here were tried on synthetic streets only.
+
+| Finding | What the code does |
+|---|---|
+| Street View metadata documents no road heading, and the 14 live lookups in the local logs reported none. The axis of the superseded model therefore came from the camera-to-target line | The axis is the line through the panorama positions (`panoramas.road_axis`); a reported heading still wins. Panoramas more than 10 m off the axis, or heading more than 30° from it, are left out. One panorama without a heading gives no axis, so `no_facade` |
+| A first alignment without a facade cannot tell a door from its neighbour, since two rays nearly always cross. On synthetic streets fewer than half the tracks were one door and the facade was 2 to 3 m off | The first alignment tries every facade distance from 2 to 25 m in 0.5 m steps, with a skip cost of 1 m, and keeps the one with the most matched support. The facade is still the median of the triangulated doors |
+| The wide tiles abut without overlapping, so the halves of a door cut by a tile edge never overlap | Halves that touch a shared edge within 1.5° and agree in height are also merged |
+| A camera about 2.4 m up sees door tops below the horizon, so "1.2 times the top" as an angle would shrink the door | A number attaches up to 1.2 times the door's angular height above its bottom |
+| Number tiles reach along the road past the wide tiles, so one plate became a second slot on top of its own door | A wall plate within 2 m of a door joins it when their numbers agree, or when the door is unread and the plate was read only from panoramas that did not see it |
+| A slot can be found and still support no answer | Extra abstain reason `unread_slot` |
+| The inventory can say a number is there although no number tile read it | Such a door is never `no_number_seen` |
+| Open values | One door step in the sequence fit is twice the slope, at least 3 m; the residual scale is 1.4826 times the weighted median absolute residual of fits with three or more sources; INE points and records farther than 25 m across the axis are ignored |
+
+Synthetic streets also showed two things that need no change but bear on reading results.
+Without a door inventory (step 1) answers are more frequent and more often wrong, because
+an unread door falls inside a neighbouring plate's 6 m stretch. And the residual scale is
+mostly uneven door spacing, not placement error, so `k = 1.0` is conservative; the curve
+at 0.5 matters.
+
 ## Work packages for the implementing agent
 
 Do them in order; each ends with the CI checks in `AGENTS.md` green and a commit in the

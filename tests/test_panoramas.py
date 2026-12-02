@@ -42,6 +42,23 @@ def road_cameras(*east_positions, road_heading=90):
     ]
 
 
+class RoadAxisTests(unittest.TestCase):
+    def test_a_reported_heading_wins(self):
+        self.assertEqual(
+            panoramas.road_axis(road_cameras(0, 10, road_heading=270)), (270, "heading")
+        )
+
+    def test_without_headings_the_line_through_the_panoramas_is_the_road(self):
+        bearing, source = panoramas.road_axis(road_cameras(-20, -10, 0, 10, road_heading=None))
+
+        self.assertEqual(source, "cameras")
+        self.assertAlmostEqual(bearing, 90, places=1)
+
+    def test_one_panorama_without_a_heading_gives_nothing(self):
+        self.assertIsNone(panoramas.road_axis(road_cameras(0, road_heading=None)))
+        self.assertIsNone(panoramas.road_axis([]))
+
+
 class DiscoverPanoramasTests(unittest.TestCase):
     def test_finds_the_nearest_panoramas_along_the_road(self):
         street_view = FakeStreetView(road_cameras(-30, -20, -10, 0, 10, 20, 30, 60))

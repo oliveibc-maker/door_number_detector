@@ -79,6 +79,26 @@ class AxisTests(unittest.TestCase):
         self.assertTrue(math.isclose(geometry.distance((1, 1), (1, 1)), 0))
 
 
+class PrincipalBearingTests(unittest.TestCase):
+    def test_direction_of_points_on_a_line(self):
+        for bearing in (0, 45, 90, 135, 170):
+            with self.subTest(bearing=bearing):
+                dx, dy = geometry.unit_vector(bearing)
+                points = [(t * dx, t * dy) for t in (-12, 0, 9, 21)]
+                found = geometry.principal_bearing(points)
+                # A line has no direction sign, so compare modulo 180.
+                self.assertAlmostEqual((found - bearing + 90) % 180 - 90, 0, places=6)
+
+    def test_scatter_across_the_line_barely_turns_it(self):
+        points = [(0, 1), (10, -1), (20, 1), (30, -1), (40, 0)]
+        self.assertAlmostEqual(geometry.principal_bearing(points), 90, delta=3)
+
+    def test_a_tight_cluster_has_no_direction(self):
+        self.assertIsNone(geometry.principal_bearing([]))
+        self.assertIsNone(geometry.principal_bearing([(1, 1)]))
+        self.assertIsNone(geometry.principal_bearing([(0, 0), (1, 2), (2, 0)]))
+
+
 class ImpliedWidthTests(unittest.TestCase):
     def test_width_grows_with_angle_and_distance(self):
         angle = 2 * math.degrees(math.atan(0.5 / 10))

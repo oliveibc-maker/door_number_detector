@@ -68,6 +68,15 @@ class TileViewTests(unittest.TestCase):
         self.assertEqual(sum(round(view.heading) in {0, 180} for view in views), 4)
 
 
+class DoorViewTests(unittest.TestCase):
+    def test_six_wide_tiles_look_at_both_sides_of_the_road(self):
+        views = street_capture.door_views(90)
+
+        self.assertEqual(len(views), 6)
+        self.assertEqual({(view.fov, view.pitch) for view in views}, {(40, -5)})
+        self.assertEqual({view.heading for view in views}, {140, 180, 220, 320, 0, 40})
+
+
 class CaptureStreetSetTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
