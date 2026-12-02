@@ -442,6 +442,10 @@ tar -xzf C:\dnd\transfer\door-number-detector-street-20261202-v25.tar.gz -C C:\d
 cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m unittest discover -s tests -k street -k geometry -k panoramas -k vlm
 ```
 
+On 402 (2026-12-02) 206 of the 211 tests passed. The five errors are `GeminiReaderTests`:
+the Google SDK is not installed there, and nothing in these steps uses it. The `Camera
+lookup failed` lines are tests simulating network errors.
+
 The address file `C:\dnd\data\address\ine-pt-2023.sqlite` is still needed.
 
 **Step 1, free:**
