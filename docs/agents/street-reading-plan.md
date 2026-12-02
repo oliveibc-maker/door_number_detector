@@ -454,8 +454,9 @@ refused (counted as read with nothing found), 2,144,380 input and 323,435 output
 - Label plate localised within 6 m of the target: 6/17; within 20 m: 9/17.
 - Default rule 6m/2m/1cam: 6 answered, 2 correct, 4 wrong. Gate: at least 10 correct
   and at most 1 wrong. No rule in the grid gets above 4 correct on these rows, and
-  every one-camera rule is wrong more often than right; two-camera rules answer 1 row
-  (correct). Inference never fired.
+  every one-camera rule is wrong at least as often as right. Two-camera rules answer 1
+  row (correct) with a margin of 2 m or more, and 2 rows (1 wrong) with no margin.
+  Inference never fired.
 - All 44 rows: `label_read` 26; default rule 16 answered, 7 correct, 9 wrong; the best
   one-camera rule is still 45% wrong. Agreement: all three sources agree on 6, reading
   alone on 8, the eval abstains on 28 (14 ambiguous, 7 no plates, 7 none near).
