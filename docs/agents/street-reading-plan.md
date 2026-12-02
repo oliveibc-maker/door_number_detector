@@ -5,6 +5,10 @@ Supersedes the next-step lists in `docs/agents/discovery-search-plan.md`,
 `docs/agents/ocr-coverage-plan.md` and `docs/agents/address-lookup-plan.md`.
 Those files stay as the record of what was measured.
 
+**Superseded (2026-12-02) by `docs/agents/door-sequence-plan.md`**, which keeps the
+business question and replaces the plate-centred design. This file stays as the record of
+Stages 1 and 2 and of the transfer procedure.
+
 **Status (2026-12-02): Stage 2 failed its gate** (2 correct, 4 wrong on the 17 confirmed
 rows; required at least 10 correct and at most 1 wrong). Stages 3 and 4 have not been
 started, and the next direction is the user's decision. See "Stage 2 result" under the
