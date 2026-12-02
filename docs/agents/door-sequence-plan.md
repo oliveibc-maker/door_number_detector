@@ -6,9 +6,9 @@ Supersedes `docs/agents/street-reading-plan.md` as the plan. That file stays as 
 record of Stages 1 and 2 and of the transfer procedure between 402 and the PC.
 Research behind this plan: `docs/research/house-number-localisation-prior-work-2026-12-02.md`.
 
-**Status (2026-12-02): work packages 1 to 5 built; step 1 run and not carried** ("Step 1
-result"). Next is the free record-offset check described there; step 3 waits for it, and
-WP6 for the step 3 gate.
+**Status (2026-12-02): stopped before step 3.** Work packages 1 to 5 are built, step 1
+did not carry, and the record offset check says the records are too far from their doors
+("Record offset check"). The next move is the user's decision.
 
 ## Brief
 
@@ -407,6 +407,45 @@ records of its street agree on. Rule fixed before the run, on the p50 of what is
 
 What is left includes INE's own placement error, so a low value is conclusive and a high
 one overstates the scatter of the records.
+
+## Record offset check (2026-12-02): stop
+
+Run on 402 on the 144 dev rows; 69 have an INE point with their number within 50 m.
+
+| Record to INE point | p50 | p90 |
+|---|---:|---:|
+| Distance | 6.1 m | 10.7 m |
+| Along the road (55 rows with a road direction) | 2.6 m | 7.6 m |
+| Across the road | 4.6 m | 9.9 m |
+| On the 12 streets with three or more such rows (48 rows) | 5.9 m | 10.5 m |
+| The same after removing each street's shift | 4.7 m | 13.8 m |
+
+4.7 m is over the 4 m of the rule above: **step 3 was not run.** The rule was written on
+the whole distance although the error along the road is what picks a door, so it was
+checked in the simulator, which now takes measured record errors
+(`scripts/street_simulate.py --streets 40 --camera-noise 0 1 --record-error ALONG_P50
+ALONG_P90 ACROSS_P50 ACROSS_P90`). Correct / wrong at `k = 1.0`, 283 scored targets:
+
+| Record error (along p50/p90, across p50/p90) | Doors, exact panoramas | Doors, 1 m |
+|---|---:|---:|
+| As measured: 2.6/7.6, 4.6/9.9 | 14/26 | 12/18 |
+| Two thirds of it: 1.7/5.1, 3.1/6.6 | 24/9 | 18/17 |
+| A third: 0.9/2.5, 1.5/3.3 | 53/2 | 42/4 |
+| A quarter: 0.65/1.9, 1.15/2.5 | 69/2 | 49/3 |
+| Along-road error alone: 2.6/7.6, 0.8/1.5 | 19/23 | 13/17 |
+
+- With the measured error and plates only the simulator gives 29/58, a wrong share of
+  67%; step 1 on real imagery gave 3/5, 63%. The sample is small, but they agree.
+- The verdict holds if a third of every distance were INE's own error (27% wrong), and
+  on the along-road error alone (55%).
+- To meet the gate the records would need to be three to four times closer to their
+  doors (about 1 m along the road at the median) with near-exact panorama positions; at
+  1 m of panorama error it is still 6 to 9% wrong.
+
+The record's coordinate is the only thing that ties a door to a record, and no capture,
+reader or geometry repairs it. What is open, for the user: a more accurate coordinate
+or another field that identifies the door; a different definition of an answer; or
+ending this line of work. WP6 is not started.
 
 ## Work packages for the implementing agent
 
