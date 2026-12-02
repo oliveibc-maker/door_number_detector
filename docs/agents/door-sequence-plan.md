@@ -6,9 +6,9 @@ Supersedes `docs/agents/street-reading-plan.md` as the plan. That file stays as 
 record of Stages 1 and 2 and of the transfer procedure between 402 and the PC.
 Research behind this plan: `docs/research/house-number-localisation-prior-work-2026-12-02.md`.
 
-**Status (2026-12-02): work packages 1 to 5 built, nothing run on real data.** Next is
-the free step 1 on 402 ("Steps on 402"). Read "Step 2 result" before paying for step 3.
-WP6 waits for the step 3 gate.
+**Status (2026-12-02): work packages 1 to 5 built; step 1 run and not carried** ("Step 1
+result"). Next is the free record-offset check described there; step 3 waits for it, and
+WP6 for the step 3 gate.
 
 ## Brief
 
@@ -364,6 +364,49 @@ street bias removes when three records match. The research note found Google rep
 good relative accuracy along a drive, but no measurement for Portugal. The simulator
 is optimistic elsewhere: every door in range is detected and every readable plate is
 read within 20 m.
+
+## Step 1 result (2026-12-02): not carried by the new model
+
+Bundle v25 on 402, `manifest-luna.json` (plates only, no door tiles), INE and the N3 dev
+workbook. At `k = 1.0`:
+
+| | Answered | Correct | Wrong |
+|---|---:|---:|---:|
+| 17 confirmed rows, sequence model | 3 | 1 | 2 |
+| 17 confirmed rows, Stage 2 default rule | 6 | 2 | 4 |
+| All 44 rows, sequence model | 8 | 3 | 5 |
+| All 44 rows, Stage 2 default rule | 16 | 7 | 9 |
+
+At `k = 0.5` the 44 rows give 3 correct and 12 wrong. The expectation written above
+holds in its first half (fewer than 4 wrong) and fails in its second: wrong is at least
+equal to correct, so the facade and sequence changes do not carry the result.
+
+- The capture is not the limit: 5 panoramas per case, road axis from their positions in
+  41 of 44.
+- Plates hardly triangulate: 10 of 206 tracks were seen by two panoramas, so the facade
+  came from INE on 73 of 88 road sides and from the imagery on 2.
+- Where the record's number was read (24 rows with it on a slot), that slot was within
+  4 m of the record in 9 and within 10 m in 18. Step 2 shows records that far off are
+  answered mostly wrong at every `k`, and the lookup measurement of 2026-11-24 put the
+  INE point carrying the record's number a median 6.1 m (p90 10.6 m) from the record.
+- The bias correction never ran: the cases had a median of one numbered record.
+- For comparison, the nearest INE number within 10 m is the label on 27 of 32 rows (8 of
+  11 confirmed).
+
+**Before any spend: are the records off by a shift per street?**
+`scripts/record_offsets.py` measures, on the dev workbook, how far each record sits from
+the INE point with its number, and what is left after removing the shift the other
+records of its street agree on. Rule fixed before the run, on the p50 of what is left:
+
+- 2 m or less: the error is mostly a street shift, which the bias correction removes
+  given three records. Go on to step 3, after making sure it gets them.
+- 4 m or more: the records are scattered at more than door spacing. Stop; step 3 would
+  very likely fail whatever the imagery shows.
+- In between, or fewer than 20 rows on streets with three matches: buy only the dev
+  door tiles (at most EUR 8.45) and look before the holdout.
+
+What is left includes INE's own placement error, so a low value is conclusive and a high
+one overstates the scatter of the records.
 
 ## Work packages for the implementing agent
 
