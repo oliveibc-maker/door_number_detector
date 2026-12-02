@@ -8,7 +8,8 @@ Research behind this plan: `docs/research/house-number-localisation-prior-work-2
 
 **Status (2026-12-02): stopped before step 3.** Work packages 1 to 5 are built, step 1
 did not carry, and the record offset check says the records are too far from their doors
-("Record offset check"). The next move is the user's decision.
+("Record offset check"). The proposed next steps are in
+`docs/agents/human-method-plan.md`; they are the user's decision.
 
 ## Brief
 

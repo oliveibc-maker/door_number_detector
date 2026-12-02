@@ -1,0 +1,290 @@
+"""Blind human test: how often does a person name a record's door number from the pin
+alone? Step H1 of docs/agents/human-method-plan.md. Counts only.
+
+`sheet` writes a workbook to fill in by hand: a row id and a Google Maps link to each
+pin, never the registry number. `score` compares the filled sheet with the registry.
+On 402:
+    %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py sheet C:\\dnd\\eval\\n3\\dev.xlsx
+        --output C:\\dnd\\eval\\blind-sheet.xlsx
+    %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py score C:\\dnd\\eval\\n3\\dev.xlsx
+        C:\\dnd\\eval\\blind-sheet.xlsx
+No network. Prints counts and row ids only: no numbers, coordinates or street ids.
+"""
+
+import argparse
+import json
+import random
+import sys
+from collections import Counter
+from pathlib import Path
+
+# The repository's own code must win over any installed copy: 402's embedded Python
+# neither adds the script's folder nor honours PYTHONPATH.
+SRC = Path(__file__).resolve().parents[1] / "src"
+if SRC.is_dir():
+    sys.path.insert(0, str(SRC))
+
+import pandas as pd  # noqa: E402
+from openpyxl import Workbook, load_workbook  # noqa: E402
+from openpyxl.styles import Font  # noqa: E402
+from openpyxl.worksheet.datavalidation import DataValidation  # noqa: E402
+
+from door_number_detector.core.capture import _valid_rows  # noqa: E402
+from door_number_detector.core.parsing import parse_ocr_text  # noqa: E402
+from door_number_detector.core.sources import read_excel_any  # noqa: E402
+from door_number_detector.core.street_model import number_key  # noqa: E402
+
+ROWS = 50
+# Stage 2 captured the first 47 valid rows of the development workbook; those come
+# first so the model can later be compared with the person on stored images.
+CAPTURED_ROWS = 47
+SEED = 1
+MAP_LINK = "https://www.google.com/maps/search/?api=1&query={latitude},{longitude}"
+COLUMNS = ("ID", "MAP", "NUMBER", "SURE", "DECIDED_BY", "PIN_MISPLACED", "NOTES")
+SURE = ("sure", "fairly", "guess")
+CONFIDENT = ("sure", "fairly")
+DECIDED_BY = ("pin on the building", "numbers of the neighbours", "other")
+PIN_MISPLACED = ("no", "yes")
+NO_NUMBER = {"NONE", "SN", "S/N"}
+CANNOT_TELL = {"?"}
+# Fixed before the run: the share of confident answers that differ from the registry.
+PERSON_CAN_SHARE = 0.10
+BUSINESS_DECIDES_SHARE = 0.25
+INSTRUCTIONS = (
+    "Open each MAP link and find the door number as you normally would.",
+    "Do not look the record up anywhere else: the point is to work from the pin alone.",
+    "NUMBER: the number you would give this record, for example 12 or 12A.",
+    "NUMBER: write none if the entrance has no number, and ? if you cannot tell.",
+    "SURE: sure, fairly or guess.",
+    "DECIDED_BY: what settled it: the pin sat on that building, the numbers of the "
+    "neighbours told you, or something else (say what in NOTES).",
+    "PIN_MISPLACED: yes if the pin was not on the building or door you chose.",
+    "Leave ID and MAP as they are. NOTES is free and is never read by the scoring.",
+)
+
+
+def _cases(dataframe: pd.DataFrame) -> list[dict[str, object]]:
+    """The workbook's valid rows with the case ids `core.street_capture` gives them."""
+    rows = _valid_rows(dataframe, max(1, len(dataframe)))
+    for number, row in enumerate(rows, start=1):
+        row["case"] = f"c{number:04d}"
+    return rows
+
+
+def _label(row: dict[str, object]) -> str | None:
+    """The record's registry number when it has exactly one, else None."""
+    value = row.get("NOME_COMPLETO_PORTA")
+    numbers = [] if pd.isna(value) else parse_ocr_text(str(value))
+    return numbers[0] if len(numbers) == 1 else None
+
+
+def _checked_by_hand(row: dict[str, object]) -> bool:
+    value = row.get("MANUAL_CATEGORY")
+    return not pd.isna(value) and bool(str(value).strip())
+
+
+def choose(dataframe: pd.DataFrame, *, rows: int, captured_rows: int, seed: int):
+    """Rows nobody checked by hand that have one registry number: the captured ones
+    first, then a random draw from the rest, in shuffled order."""
+    cases = _cases(dataframe)
+    eligible = [row for row in cases if not _checked_by_hand(row) and _label(row) is not None]
+    captured = [row for row in eligible if int(str(row["case"])[1:]) <= captured_rows][:rows]
+    rest = [row for row in eligible if int(str(row["case"])[1:]) > captured_rows]
+    chance = random.Random(seed)
+    chosen = captured + chance.sample(rest, min(len(rest), rows - len(captured)))
+    chance.shuffle(chosen)
+    counts = {
+        "rows_in_workbook": len(cases),
+        "rows_eligible": len(eligible),
+        "rows_in_sheet": len(chosen),
+        "of_them_already_captured": len(captured),
+    }
+    return chosen, counts
+
+
+def write_sheet(chosen: list[dict[str, object]], path: Path) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "rows"
+    sheet.append(COLUMNS)
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    for row in chosen:
+        sheet.append([row["case"], "open map"])
+        link = sheet.cell(row=sheet.max_row, column=2)
+        link.hyperlink = MAP_LINK.format(latitude=row["LATITUDE"], longitude=row["LONGITUDE"])
+        link.style = "Hyperlink"
+    last = max(2, sheet.max_row)
+    for column, width in zip("ABCDEFG", (8, 12, 12, 10, 22, 16, 50)):
+        sheet.column_dimensions[column].width = width
+    for cell in sheet["C"]:
+        cell.number_format = "@"  # text, so that 12A and 012 stay as typed
+    for column, choices in (("D", SURE), ("E", DECIDED_BY), ("F", PIN_MISPLACED)):
+        validation = DataValidation(
+            type="list", formula1='"' + ",".join(choices) + '"', allow_blank=True
+        )
+        sheet.add_data_validation(validation)
+        validation.add(f"{column}2:{column}{last}")
+    sheet.freeze_panes = "A2"
+    guide = workbook.create_sheet("how to fill")
+    for line in INSTRUCTIONS:
+        guide.append([line])
+    guide.column_dimensions["A"].width = 110
+    workbook.save(path)
+
+
+def _text(value) -> str:
+    """A cell as typed: Excel hands 12 back as a number, sometimes as 12.0."""
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value).strip()
+
+
+def read_sheet(path: Path) -> list[dict[str, str]]:
+    workbook = load_workbook(path, data_only=True)
+    if "rows" not in workbook.sheetnames:
+        raise ValueError("the sheet has no tab called rows")
+    rows = workbook["rows"].iter_rows(values_only=True)
+    header = [_text(value).upper() for value in next(rows, ())]
+    missing = [name for name in COLUMNS[:6] if name != "MAP" and name not in header]
+    if missing:
+        raise ValueError("the sheet is missing columns: " + ", ".join(missing))
+    filled = []
+    for values in rows:
+        row = dict(zip(header, (_text(value) for value in values)))
+        if row.get("ID"):
+            filled.append(row)
+    return filled
+
+
+def _choice(value: str, choices: tuple[str, ...]) -> str:
+    value = value.lower()
+    return value if value in choices else "not_stated"
+
+
+def _answer(text: str) -> tuple[str, str | None]:
+    """(`blank` | `cannot_tell` | `no_number` | `number` | `unclear`, the number)."""
+    if not text:
+        return "blank", None
+    if text in CANNOT_TELL:
+        return "cannot_tell", None
+    if text.upper() in NO_NUMBER:
+        return "no_number", None
+    numbers = parse_ocr_text(text)
+    return ("number", numbers[0]) if len(numbers) == 1 else ("unclear", None)
+
+
+def _compare(number: str, label: str) -> str:
+    if number == label:
+        return "agree"
+    same_digits = number_key(number) is not None and number_key(number) == number_key(label)
+    return "differ_in_suffix_only" if same_digits else "differ"
+
+
+def _tally(outcomes: list[str]) -> dict[str, int]:
+    counts = Counter(outcomes)
+    return {
+        "numbers_given": len(outcomes),
+        "agree": counts["agree"],
+        "differ_in_suffix_only": counts["differ_in_suffix_only"],
+        "differ": counts["differ"],
+    }
+
+
+def band(numbers_given: int, differing: int) -> dict[str, object]:
+    """The rule fixed before the run, on confident answers; a suffix counts as differing."""
+    if not numbers_given:
+        return {"differing_share": None, "band": None}
+    share = differing / numbers_given
+    if share <= PERSON_CAN_SHARE:
+        name = "a_person_can_do_it"
+    elif share <= BUSINESS_DECIDES_SHARE:
+        name = "the_business_decides_the_acceptable_error"
+    else:
+        name = "the_pin_does_not_identify_the_door"
+    return {"differing_share": round(share, 3), "band": name}
+
+
+def score(dataframe: pd.DataFrame, filled: list[dict[str, str]]) -> dict[str, object]:
+    labels = {str(row["case"]): _label(row) for row in _cases(dataframe)}
+    unknown = sorted({row["ID"] for row in filled if labels.get(row["ID"]) is None})
+    if unknown:
+        raise ValueError(f"{len(unknown)} sheet ids are not rows of this workbook")
+    kinds: Counter[str] = Counter()
+    unclear = []
+    by_sure: dict[str, list[str]] = {}
+    by_reason: dict[str, list[str]] = {}
+    by_pin: dict[str, list[str]] = {}
+    for row in filled:
+        kind, number = _answer(row.get("NUMBER", ""))
+        kinds[kind] += 1
+        if kind == "unclear":
+            unclear.append(row["ID"])
+        if number is None:
+            continue
+        outcome = _compare(number, str(labels[row["ID"]]))
+        by_sure.setdefault(_choice(row.get("SURE", ""), SURE), []).append(outcome)
+        by_reason.setdefault(_choice(row.get("DECIDED_BY", ""), DECIDED_BY), []).append(outcome)
+        by_pin.setdefault(_choice(row.get("PIN_MISPLACED", ""), PIN_MISPLACED), []).append(outcome)
+    everything = [outcome for outcomes in by_sure.values() for outcome in outcomes]
+    confident = [outcome for name in CONFIDENT for outcome in by_sure.get(name, [])]
+    result: dict[str, object] = {
+        "rows_in_sheet": len(filled),
+        "rows_left_blank": kinds["blank"],
+        "cannot_tell": kinds["cannot_tell"],
+        "entrance_without_a_number": kinds["no_number"],
+        "all_answers": _tally(everything),
+        "confident_answers": _tally(confident),
+        "by_how_sure": {name: _tally(outcomes) for name, outcomes in sorted(by_sure.items())},
+        "by_what_decided": {name: _tally(outcomes) for name, outcomes in sorted(by_reason.items())},
+        "by_pin_misplaced": {name: _tally(outcomes) for name, outcomes in sorted(by_pin.items())},
+        "rule": band(len(confident), len(confident) - confident.count("agree")),
+    }
+    if unclear:
+        result["ids_with_an_answer_that_is_not_one_number"] = unclear
+    return result
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    sheet = commands.add_parser("sheet", help="write the sheet to fill in")
+    sheet.add_argument("workbook", type=Path, help="development workbook")
+    sheet.add_argument("--output", type=Path, required=True)
+    sheet.add_argument("--rows", type=int, default=ROWS)
+    sheet.add_argument("--captured-rows", type=int, default=CAPTURED_ROWS)
+    sheet.add_argument("--seed", type=int, default=SEED)
+    scoring = commands.add_parser("score", help="score a filled sheet")
+    scoring.add_argument("workbook", type=Path, help="the same development workbook")
+    scoring.add_argument("sheet", type=Path)
+    args = parser.parse_args(argv)
+    if args.command == "sheet":
+        if not 1 <= args.rows <= 200:
+            parser.error("--rows must be 1 to 200")
+        if args.output.exists():
+            parser.error("the output file exists; it may hold answers, so it is not overwritten")
+    try:
+        dataframe = read_excel_any(args.workbook)
+        if args.command == "sheet":
+            chosen, result = choose(
+                dataframe, rows=args.rows, captured_rows=args.captured_rows, seed=args.seed
+            )
+            if not chosen:
+                parser.error("no eligible rows in the workbook")
+            write_sheet(chosen, args.output)
+        else:
+            result = score(dataframe, read_sheet(args.sheet))
+    except OSError as exc:
+        parser.error(type(exc).__name__)
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
