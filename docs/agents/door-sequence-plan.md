@@ -328,6 +328,42 @@ an unread door falls inside a neighbouring plate's 6 m stretch. And the residual
 mostly uneven door spacing, not placement error, so `k = 1.0` is conservative; the curve
 at 0.5 matters.
 
+## Step 2 result: synthetic streets (2026-12-02)
+
+`python scripts/street_simulate.py` (20 streets, 143 scored targets per setting, 60%
+plate readability, 0.5° box noise, INE and numbered records present). Correct / wrong
+answers at `k = 1.0`. "Camera" is each panorama's own position error; "target" is the
+record's error along / across.
+
+| Camera | Doors: 0/0 | 2/2 | 4/3 | 8/6 | Plates only: 0/0 | 2/2 | 4/3 | 8/6 |
+|---|---|---|---|---|---|---|---|---|
+| 0 m | 61/0 | 37/0 | 20/0 | 8/16 | 65/7 | 59/8 | 43/15 | 18/29 |
+| 1 m | 39/3 | 28/2 | 11/5 | 8/10 | 66/9 | 55/9 | 37/14 | 20/30 |
+| 2 m | 18/6 | 11/7 | 6/3 | 3/10 | 57/7 | 52/11 | 34/13 | 13/33 |
+| 3 m | 9/6 | 8/4 | 4/6 | 4/6 | 48/12 | 44/11 | 30/21 | 13/21 |
+| 6 m | 7/2 | 9/9 | 7/10 | 6/9 | 27/17 | 22/20 | 16/25 | 8/27 |
+
+What it says about the 5% gate:
+
+- With exact panorama positions the door model meets it comfortably while the record is
+  within 4 m along and 3 m across: 26% coverage at 2/2 and 43% at 0/0 (`k = 1.0`).
+- At 1 m of independent camera error the door model is at the edge for records within
+  2 m (about 7% wrong) and fails beyond; at 2 m and more it fails at every `k` with
+  useful coverage.
+- Plates alone meet it only at `k = 2`, and only for near-exact records (up to 2 m of
+  camera error at 0/0, or exact cameras at 2/2), at 15 to 20% coverage.
+- A record 8 m off along the road is answered mostly wrong at every setting: it lands
+  firmly inside another door's stretch, and the margin cannot see that.
+- Reading the numbers into the match cost (never matching two doors that read
+  differently) was tried outside the code and helps too little to change the picture.
+
+The camera column is the pessimistic case, errors independent between panoramas. An
+error shared by all panoramas of a drive acts like a record offset instead, which the
+street bias removes when three records match. The research note found Google reporting
+good relative accuracy along a drive, but no measurement for Portugal. The simulator
+is optimistic elsewhere: every door in range is detected and every readable plate is
+read within 20 m.
+
 ## Work packages for the implementing agent
 
 Do them in order; each ends with the CI checks in `AGENTS.md` green and a commit in the
