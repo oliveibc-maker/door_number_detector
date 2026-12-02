@@ -6,8 +6,9 @@ Supersedes `docs/agents/street-reading-plan.md` as the plan. That file stays as 
 record of Stages 1 and 2 and of the transfer procedure between 402 and the PC.
 Research behind this plan: `docs/research/house-number-localisation-prior-work-2026-12-02.md`.
 
-**Status (2026-12-02): approved by the user, nothing built yet.** Work package 1 is the
-first step. No Street View or gateway spend is needed before work package 4.
+**Status (2026-12-02): work packages 1 to 5 built, nothing run on real data.** Next is
+the free step 1 on 402 ("Steps on 402"). Read "Step 2 result" before paying for step 3.
+WP6 waits for the step 3 gate.
 
 ## Brief
 
@@ -431,25 +432,84 @@ Changing a fixed value after seeing the holdout is tuning on the holdout; do not
 
 ## Steps on 402 (USER; share counts only)
 
-Deploy the bundle that contains WP1 to WP3 (recipe in the runbook). The address file
-`C:\dnd\data\address\ine-pt-2023.sqlite` is still needed.
-
-**Step 1, free, after WP3:**
+**Deploy (no spend).** Bundle v25 (name and SHA-256 in the bundle history of
+`docs/agents/local-vlm-402-runbook.md`) holds WP1 to WP5. Copy it to `C:\dnd\transfer\`
+on 402, check it, extract it over the repository and run the new tests:
 
 ```cmd
-cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.street_eval C:\dnd\data\eval\street-capture\manifest-luna.json --address-db C:\dnd\data\address\ine-pt-2023.sqlite --model sequence --registry-rows C:\dnd\eval\n3\dev.xlsx
+certutil -hashfile C:\dnd\transfer\door-number-detector-street-20261202-v25.tar.gz SHA256
+tar -xzf C:\dnd\transfer\door-number-detector-street-20261202-v25.tar.gz -C C:\dnd\repo
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m unittest discover -s tests -k street -k geometry -k panoramas -k vlm
 ```
 
-Share the summary JSON. It contains counts only.
+The address file `C:\dnd\data\address\ine-pt-2023.sqlite` is still needed.
 
-**Step 3, paid, after WP5; the agent writes the exact commands into `street_step3.bat`
-and this section when WP5 lands.** The shape is: preview with the capture command and no
-`--confirm-spend`, review the printed tile count and cost, run again with
-`--confirm-spend`, `pack`, carry the zip to the PC through the shared Downloads folder,
-`read` on the PC through the gateway, carry the readings file back, `merge
---allow-unread 2`, then `street_eval` on `manifest-luna.json` (44 rows, now with door
-frames) and on the holdout manifest with `--holdout`. Delete the zip and the readings
-file on both machines afterwards.
+**Step 1, free:**
+
+```cmd
+cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe -m door_number_detector.core.street_eval C:\dnd\data\eval\street-capture\manifest-luna.json --address-db C:\dnd\data\address\ine-pt-2023.sqlite --model sequence --registry-rows C:\dnd\eval\n3\dev.xlsx > C:\dnd\eval\street-step1.json
+```
+
+Share `street-step1.json`. It contains counts only. Read it for two things before
+paying for step 3:
+
+- `gate`: the expectation written above (fewer than 4 wrong on the 17 confirmed rows).
+  Without door tiles every reading is a wall plate, which answers more and is wrong more
+  often than the door model.
+- `summary.all.axis_source`, `panoramas_per_case` and `cameras_excluded`: the road is now
+  found from the panorama positions, and discovery probes without a road heading, so
+  few panoramas per case here would mean the capture needs fixing first.
+
+**Step 3, paid.** Check that `C:` on 402 has about 5 GB free (images are stored and
+packed uncompressed). The Gemma files in `C:\llama\models\` can go if the local models
+stay paused.
+
+1. On 402, preview. It spends nothing and prints the largest tile count and cost
+   (about EUR 23 expected, at most about EUR 27):
+
+   ```cmd
+   cd /d C:\dnd\repo && scripts\windows\street_step3.bat
+   ```
+
+2. Capture and pack (Street View is billed here). It adds wide tiles to
+   `manifest-luna.json`, keeping `manifest-luna.before-doors.json`, captures the holdout
+   into `C:\dnd\data\eval\street-holdout`, and writes two zips to `C:\dnd\transfer\step3`.
+   Running it again continues without paying twice for tiles already saved:
+
+   ```cmd
+   cd /d C:\dnd\repo && scripts\windows\street_step3.bat --confirm-spend
+   copy C:\dnd\transfer\step3\*.zip \\tsclient\C\Users\<windows user>\Downloads\
+   ```
+
+3. On the PC (VPN on; `.env` with the `AI_GATEWAY_*` settings of Stage 2, under USD 1).
+   Each `read` first reads a drawn door; if it stops there, share that line only and do
+   not skip the check:
+
+   ```sh
+   cd ~/workspace/door_number_detector && export PYTHONPATH=src
+   for set in dev-doors holdout; do
+     uv run --locked --no-sync python -m door_number_detector.core.street_transfer read \
+       /mnt/c/Users/<windows user>/Downloads/step3-$set.zip \
+       --output ~/dnd-eval-envs/step3/step3-$set.jsonl
+   done
+   cp ~/dnd-eval-envs/step3/step3-*.jsonl /mnt/c/Users/<windows user>/Downloads/
+   ```
+
+4. Back on 402, merge, evaluate and get the combined gate:
+
+   ```cmd
+   copy \\tsclient\C\Users\<windows user>\Downloads\step3-*.jsonl C:\dnd\transfer\step3\
+   cd /d C:\dnd\repo && scripts\windows\street_step3.bat finish
+   ```
+
+Share `gate.json`, `dev.json` and `holdout.json` from `C:\dnd\eval\street-step3` (counts
+only). `gate.json` is the primary gate: wrong at most 5% of answered on the 17 confirmed
+rows plus the holdout, with the curve at each `k`.
+
+**Delete afterwards**, on 402 and on the PC (Downloads and `~/dnd-eval-envs/step3`): the
+two zips and the two `.jsonl` readings files; and the Stage 2 zip and readings file if
+they are still there. The readings hold numbers read from the street: never paste them.
+Keep the captures and manifests.
 
 ## Rules for the agent
 

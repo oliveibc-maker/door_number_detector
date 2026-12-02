@@ -314,11 +314,18 @@ def gate(reports: Sequence[dict], *, holdout: bool) -> dict[str, object]:
         if report["scored"] and (holdout or report["category"] == "visible")
     ]
     score = _score(scored, MARGIN_K)
-    answered, wrong, disputed = score["answered"], score["wrong"], score["registry_disputed"]
     return {
         "rows": "holdout" if holdout else "confirmed",
         "scored": len(scored),
         **score,
+        **verdict(score["answered"], score["wrong"], score["registry_disputed"]),
+    }
+
+
+def verdict(answered: int, wrong: int, disputed: int) -> dict[str, object]:
+    """Whether wrong answers stay within 5% of answered ones, with and without the
+    disputed registry rows; no answers, no verdict."""
+    return {
         "max_wrong_share": GATE_WRONG_SHARE,
         "passes": wrong <= GATE_WRONG_SHARE * answered if answered else None,
         "passes_excluding_disputed": (
