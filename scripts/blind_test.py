@@ -89,6 +89,18 @@ def _label(row: dict[str, object]) -> str | None:
     return numbers[0] if len(numbers) == 1 else None
 
 
+def _with_prefix(row: dict[str, object]) -> str | None:
+    """The registry number with its letter in front, where the registry writes one with a
+    space ("J 182"): `_label` keeps the digits only, and a plate read as J182 is that same
+    number. None for every other row."""
+    label = _label(row)
+    if label is None:
+        return None
+    joined = "".join(str(row.get("NOME_COMPLETO_PORTA")).split()).upper()
+    prefixed = len(joined) == len(label) + 1 and joined[0].isalpha() and joined[1:] == label
+    return joined if prefixed and parse_ocr_text(joined) == [joined] else None
+
+
 def _checked_by_hand(row: dict[str, object]) -> bool:
     value = row.get("MANUAL_CATEGORY")
     return not pd.isna(value) and bool(str(value).strip())
@@ -198,8 +210,9 @@ def _answer(text: str) -> tuple[str, str | None]:
     return ("number", numbers[0]) if len(numbers) == 1 else ("unclear", None)
 
 
-def _compare(number: str, label: str) -> str:
-    if number == label:
+def _compare(number: str, label: str, with_prefix: str | None = None) -> str:
+    """`with_prefix` is the label as `_with_prefix` gives it; either spelling agrees."""
+    if number in (label, with_prefix):
         return "agree"
     same_digits = number_key(number) is not None and number_key(number) == number_key(label)
     return "differ_in_suffix_only" if same_digits else "differ"
@@ -242,7 +255,9 @@ def h2_bar(rows: int, answered: int, wrong: int) -> dict[str, object]:
 
 
 def score(dataframe: pd.DataFrame, filled: list[dict[str, str]]) -> dict[str, object]:
-    labels = {str(row["case"]): _label(row) for row in _cases(dataframe)}
+    cases = _cases(dataframe)
+    labels = {str(row["case"]): _label(row) for row in cases}
+    prefixed = {str(row["case"]): _with_prefix(row) for row in cases}
     unknown = sorted({row["ID"] for row in filled if labels.get(row["ID"]) is None})
     if unknown:
         raise ValueError(f"{len(unknown)} sheet ids are not rows of this workbook")
@@ -259,7 +274,7 @@ def score(dataframe: pd.DataFrame, filled: list[dict[str, str]]) -> dict[str, ob
             unclear.append(row["ID"])
         if number is None:
             continue
-        outcome = _compare(number, str(labels[row["ID"]]))
+        outcome = _compare(number, str(labels[row["ID"]]), prefixed[row["ID"]])
         by_sure.setdefault(_choice(row.get("SURE", ""), SURE), []).append(outcome)
         by_reason.setdefault(_choice(row.get("DECIDED_BY", ""), DECIDED_BY), []).append(outcome)
         by_pin.setdefault(_choice(row.get("PIN_MISPLACED", ""), PIN_MISPLACED), []).append(outcome)
@@ -302,7 +317,9 @@ def cross(
 ) -> dict[str, object]:
     """The person's and the model's confident numbers side by side, each against the
     registry. Shows how much of the model's error the person shares."""
-    labels = {str(row["case"]): _label(row) for row in _cases(dataframe)}
+    cases = _cases(dataframe)
+    labels = {str(row["case"]): _label(row) for row in cases}
+    prefixed = {str(row["case"]): _with_prefix(row) for row in cases}
     first, second = _confident(person), _confident(model)
     if first.keys() != second.keys():
         raise ValueError("the two sheets do not hold the same row ids")
@@ -316,18 +333,19 @@ def cross(
     shared_ids = []
     for case in sorted(first):
         a, b, label = first[case], second[case], str(labels[case])
+        also = prefixed[case]
         if a is not None and b is not None:
             if a == b:
-                groups["same"].append(_compare(a, label))
+                groups["same"].append(_compare(a, label, also))
                 if groups["same"][-1] != "agree":
                     shared_ids.append(case)
             else:
-                groups["person_differs"].append(_compare(a, label))
-                groups["model_differs"].append(_compare(b, label))
+                groups["person_differs"].append(_compare(a, label, also))
+                groups["model_differs"].append(_compare(b, label, also))
         elif a is not None:
-            groups["person"].append(_compare(a, label))
+            groups["person"].append(_compare(a, label, also))
         elif b is not None:
-            groups["model"].append(_compare(b, label))
+            groups["model"].append(_compare(b, label, also))
         else:
             neither += 1
     model_answers = [*groups["same"], *groups["model_differs"], *groups["model"]]

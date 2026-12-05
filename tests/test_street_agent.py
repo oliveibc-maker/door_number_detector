@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import json
 import tempfile
@@ -108,6 +109,20 @@ class Gateway:
                 else:
                     found += [part["text"] for part in content if part["type"] == "text"]
         return "\n".join(found)
+
+
+def view_pictures(gateway):
+    """The sizes of the pictures the last request shows after the three maps."""
+    parts = [
+        part["image_url"]["url"]
+        for message in gateway.requests[-1]["messages"]
+        for part in (message["content"] if isinstance(message["content"], list) else [])
+        if part["type"] == "image_url"
+    ]
+    return [
+        Image.open(BytesIO(base64.standard_b64decode(url.split(",", 1)[1]))).size
+        for url in parts[3:]
+    ]
 
 
 def _dumps(value):
@@ -323,6 +338,21 @@ class StreetAgentTests(unittest.TestCase):
         self.assertEqual(views[1]["panorama"], "B")
         self.assertEqual((views[1]["aim"], views[1]["from_view"]), ("view_point", 1))
         self.assertIn("use aim view_point with view 2.", gateway.texts())
+
+    def test_a_view_is_shown_at_the_size_of_the_scale_points_use(self):
+        gateway = Gateway(step(), answer("4807"))
+
+        self.work(gateway)
+
+        self.assertEqual(agent.VIEW_SIDE, 1000)  # a pixel of the picture is one unit
+        self.assertEqual(view_pictures(gateway), [(1000, 1000)])
+        self.assertIn("1000 by 1000 pixels", gateway.texts().split("View 1 of")[1])
+        stored = {Image.open(path).size for path in (self.root / "out" / "images").rglob("*.png")}
+        self.assertEqual(stored, {(1280, 1280), (64, 64)})  # kept as fetched
+
+    def test_the_instruction_says_what_to_give_when_nothing_was_read(self):
+        self.assertIn("1000 by 1000 pixels", agent.INSTRUCTION)
+        self.assertIn("with read_in_view 0", agent.INSTRUCTION)
 
     def test_a_point_in_a_view_that_does_not_exist_fetches_nothing(self):
         for name, point, message in (
@@ -695,6 +725,7 @@ class StreetAgentTests(unittest.TestCase):
             ("MIN_CLOSE_VIEWS", 2),
             ("REGISTER_AGREE_M", 10.0),
             ("PUSHBACK", "Look again; {left} views are left."),
+            ("VIEW_SIDE", 800),
         ):
             with self.subTest(name), mock.patch.object(agent, name, value):
                 code, _, errors = self.confirmed_run(Gateway(answer("4801")))

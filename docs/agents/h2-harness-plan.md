@@ -543,7 +543,7 @@ stay outside the repository and are deleted once H3 is decided.
 | WP6 | `sheet --exclude`, repeatable. |
 | WP7 | README and this section. |
 
-Tests: 572 in the whole suite, all passing (547 before). 16 are the ones listed above.
+Tests: 574 in the whole suite, all passing (547 before; 2 came with revision 1). 16 are the ones listed above.
 5 are extra: no push without views left; a failed step and a push are kept in `steps`;
 declined and out-of-turns records keep their steps; the summary reads case files of an
 earlier run; `--exclude` given twice. 4 belong to the changes after review. Every command
@@ -571,3 +571,184 @@ Three gaps in this plan, fixed on the user's go before any run:
 - `settings.json` also holds the push text's hash, `CLOSE_FOV`, `MIN_CLOSE_VIEWS` and
   `REGISTER_AGREE_M`, so an output folder refuses a run with revised values.
 - The reply to a view step with an unusable aim also names `view_point`.
+
+## Run A (2026-12-05)
+
+The 17 hand-checked rows, commit `5dccce9`, settings of Run 4, output folder `v2-dev`.
+
+| Same 17 rows | Earlier version, no Google address | Run A |
+|---|---|---|
+| Confident number, right | 11 | 6 |
+| Confident number, wrong (of which only the suffix) | 5 (1) | 7 (1) |
+| `?` | 1 | 4 |
+
+54% of answers wrong with 76% answered: **the gate is not met**, and the result is worse
+than before. 121 of the 186 views were `view_point` zooms; no step was invalid and no
+push was made. Spent: EUR 1.18 Street View (184 images), 17 road maps, 2.55 million
+gateway input tokens.
+
+The user allowed a row-by-row review of the 11 rows that were wrong or unanswered, with
+the pictures (2026-12-05). What it found:
+
+| Finding | Rows |
+|---|---|
+| The model found the right property but got no close view it could read, and answered `?` as the instruction told it to | 4 |
+| Digits taken from an unclear or off-target view, partly guided by a map label | 3 |
+| A clear read of a neighbouring door (in 1 of them the ring is at the right number on the road map, and the model's first step says so) | 2 |
+| Suffix not read; the number came from a confirmed map label | 1 |
+| Right in fact: plate and registry both carry a prefix letter, and the scorer drops it from the registry side only | 1 |
+
+The main cause is in the harness. The model gave `view_x` and `view_y` as pixels of the
+640 pixel picture, and the code read them on the 0 to 1000 scale of the instruction, so
+most zooms landed up and to the left of what the model pointed at: on the sky and upper
+walls. Seen on the pictures of 2 rows, where the pixel reading of each point sits on the
+door or plaque the model names, and in the model's own notes ("aimed too high"). The one
+point it gave "on the 0 to 1000 scale" hit the door. So run A did not test aiming.
+
+A calibration on marked pictures (12 gateway calls, no new data) shows the model can
+report a position within 0.2% of the frame in either scale when asked on its own, and
+that on a 1000 pixel picture the two scales give the same numbers. The drift to pixels
+happens inside the long conversation.
+
+## Revision 1 (2026-12-05; of at most two)
+
+- View pictures are shown at 1000 by 1000 (`VIEW_SIDE`), so a pixel is one unit of the
+  scale, and every view's caption says so. Stored images stay as fetched. `VIEW_SIDE` is
+  in `settings.json`.
+- Four sentences of the instruction change; the block in WP2 above is the first version.
+  1. `view_point`: says the pictures are 1000 by 1000 pixels and the point is a pixel
+     position.
+  2. Step 3: a number is read only when every digit and letter is clear; otherwise look
+     from a nearer panorama.
+  3. Step 4: do not answer with another door's number because it is easier to read.
+  4. `number`: when the number could not be read but the road map or a register point
+     gives one for the building at the ring, give it with `read_in_view` 0, so that the
+     code can weigh it. `?` only when nothing gives a number or the door cannot be told.
+- Not changed: the scorer, the bar, the constants of WP3 and WP4.
+- Outside the files of this plan: `GatewayReader` retries HTTP 408 (see the result below).
+
+Decided by the user on 2026-12-05: where the registry writes a letter in front of the
+number with a space, an answer agrees in either spelling, with the letter as on the plate
+or without it as before. `score` and `cross` do this from then on; no answer that agreed
+before stops agreeing. The tables above and below show the counts as first scored.
+
+### Rerun with revision 1 (2026-12-05)
+
+The same 17 rows, output folder `v2-dev-r1` (it began with a copy of run A's images).
+The run stopped once on a gateway timeout (HTTP 408) and was resumed; the gateway client
+now retries that status.
+
+| Same 17 rows | Run A | Rerun |
+|---|---|---|
+| Confident number, right | 6 | 8 |
+| Confident number, wrong (of which only the suffix) | 7 (1) | 6 (1) |
+| Number given as a guess, not counted (right) | 0 | 3 (2) |
+| `?` | 4 | 0 |
+
+43% of answers wrong with 82% answered: **the gate is still not met.** Views: 115 against
+186; one push; one invalid step. Spent: EUR 0.63 Street View (99 images), 2.19 million
+gateway input tokens.
+
+By evidence: `read` 11 given, 6 agree; `label_confirmed` 3 given, 2 agree and 1 differs
+in the suffix; `label` (a guess) 3 given, 2 agree.
+
+The pictures of the wrong reads show that the zooms now land on the door. What is left:
+
+| Finding in the 6 answers counted wrong | Rows |
+|---|---|
+| The right door, close and in frame; a digit misread | 2 |
+| A number partly cut off by the frame or a sign, given as if whole | 1 |
+| One doorway carrying two numbers; the model took the one on the road map, the register point had the other | 1 |
+| Suffix not read; confirmed map label | 1 |
+| Right in fact (the prefix-letter row) | 1 |
+
+A second, blind reading of the picture each `read` answer cites, by the same model and
+with nothing else shown (23 answers over run A and the rerun, one call each): it confirms
+11 of the 14 right answers and 3 of the 9 wrong ones. The 3 confirmed wrong ones are
+clear numbers of another door, or the cut-off number.
+
+### The rerun under the changed scorer, and a re-read by stronger models (2026-12-05)
+
+Rescored with the prefix-letter decision above:
+
+| Same 17 rows | Right | Wrong | Share wrong | Answered |
+|---|---|---|---|---|
+| Earlier version, no Google address | 12 | 4 | 25% | 94% |
+| Run A | 7 | 6 | 46% | 76% |
+| Rerun with revision 1 | 9 | 5 | 36% | 82% |
+
+The earlier version meets the gate on these 17 rows under the changed scorer, and it
+scored 39% wrong on the 50 blind rows. These 17 rows are easier than blind rows: a pass
+here does not predict a pass there, and differences of one or two rows between versions
+are within chance.
+
+A re-read by stronger models (44 gateway calls): each of the 11 pictures the rerun's
+`read` answers cite, shown alone at high reasoning to four models the gateway key lists,
+asked for every number and whether it is clear.
+
+| Cited picture | Lite: GPT 6 Luna | Core: GPT 6.1 Sol | Core: Claude Sonnet 5.5 | Max: Claude Opus 5.5 |
+|---|---|---|---|---|
+| The 7 right answers: same number, marked clear | 5 | 6 | 6 | 6 |
+| A legible plate with a misread digit: right number | no | no | yes, marked unclear | yes, marked clear |
+| A plate too small to read: marked unclear | yes | yes | yes | yes |
+| The doorway with two numbers: both listed | yes | yes | yes | yes |
+
+One right answer is read differently by all four models when the picture is shown
+alone. A re-read catches the plate that is too small with any model and the misread
+digit only with the strongest one, and it would throw out one right answer.
+
+One revision is left under this plan. Changing the model is not a revision of the
+instruction or the constants: it is the user's decision.
+
+Rescored with the prefix-letter decision: run A 7 right and 6 wrong of 13 (46%); the rerun
+9 right and 5 wrong of 14 (36%); the earlier version without Google's address 12 right
+and 4 wrong of 16 (25%). On these 17 rows the versions lie within two or three rows of
+each other, which is about what repeating one version would give.
+
+### Which model reads the pictures (2026-12-05)
+
+The same blind reading of the 23 cited pictures, one call each, by three stronger models
+of the gateway. Of the 23 answers, 14 are right and 9 wrong.
+
+| Reader | Confirms a right answer | Confirms a wrong answer |
+|---|---|---|
+| `Lite: GPT 6 Luna` | 11 of 14 | 3 of 9 |
+| `Core: GPT 6.1 Sol` | 12 of 14 | 3 of 9 |
+| `Core: Claude Sonnet 5.5` | 12 of 14 | 2 of 9 |
+| `Max: Claude Opus 5.5` | 12 of 14 | 3 of 9 |
+
+The two wrong answers every reader confirms are clear numbers of another door. Of the
+misread answers, one picture shows the registry's number to all four readers, and a
+second shows it only to the two Claude models; the cut-off number is called unclear and
+partly hidden by the two Claude models and clear by the two GPT models. Three right
+answers' pictures are misread or doubted by at least one reader, one of them by all four,
+and three pictures are too blurred for any reader.
+
+Next, on the user's instruction to use every available resource: the 17 rows with
+`Core: Claude Sonnet 5.5` as the model and revision 1 otherwise unchanged (folder
+`v2-dev-sonnet`). The model was a fixed setting of this plan; this run departs from it.
+
+### The 17 rows with `Core: Claude Sonnet 5.5` (2026-12-05)
+
+Revision 1 unchanged, only the model differs; output folder `v2-dev-sonnet`. Scored with
+the prefix-letter decision.
+
+| Same 17 rows | Rerun, `Lite: GPT 6 Luna` | `Core: Claude Sonnet 5.5` |
+|---|---|---|
+| Confident number, right | 9 | 12 |
+| Confident number, wrong (of which only the suffix) | 5 (1) | 3 (1) |
+| Number given as a guess, not counted (right) | 3 (2) | 2 (2) |
+| Views taken (median per record) | 115 (7) | 82 (3) |
+| Gateway input tokens | 2.19 million | 1.48 million |
+
+20% of answers wrong with 88% answered: **the gate of run A is met** (at least 9 answered,
+at most 25% wrong), for the first time. By evidence: `read` 14 given, 11 agree, 1 differs
+in the suffix, 2 differ. Spent: EUR 0.47 Street View (74 images), 17 road maps.
+
+The 3 wrong answers are all numbers read at a door next to the record's: a doorway with
+two numbers, a door whose neighbour has the registry's number while the nearest register
+point has the one the model read, and a door without the suffix the registry carries. No
+digit was misread.
+
+17 rows cannot carry this result alone: one row is 6 to 7 points of the wrong share. The
+model is also no longer the one this plan fixed. Both go to the user before run B or C.

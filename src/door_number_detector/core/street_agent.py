@@ -69,6 +69,9 @@ MAP_SCALE = 2
 ADDRESS_RADIUS_M = 40.0
 REGISTER_AGREE_M = 15.0  # a register point this near the pin is a second source
 DEFAULT_FOV = 60
+# View pictures are shown at this size, so that a pixel is one unit of the 0 to 1000 scale
+# of view_x and view_y: in run A the model gave pixels of a 640 pixel picture.
+VIEW_SIDE = 1000
 FOV_RANGE = (15, 90)
 PITCH_RANGE = (-45, 45)
 REASONING_EFFORT = "medium"
@@ -124,11 +127,13 @@ panoramas on both sides of the nearest one.
 you usually cannot see it, so a wide view never shows that there is no number. Point at the door \
 with aim "view_point" and a field of view of 15 to 25. The number can be above the door, beside \
 it, on the door, or on the gate post, wall or letter box at the street. If a close view misses \
-the door, point again.
+the door, point again. A number is read only when every digit and letter is clear: when two \
+digits could be confused, look again from a nearer panorama.
 4. The answer is the number of the door nearest the ring, not of the building's main entrance. A \
 garage or side door with its own number, such as 3A beside 3, is a record of its own: when the \
-ring is at that door, its number is the answer. When the door nearest the ring has no number of \
-its own, give the number of the entrance of the same property and mark it "fairly".
+ring is at that door, its number is the answer. Do not answer with the number of another door \
+because it is easier to read. When the door nearest the ring has no number of its own, give the \
+number of the entrance of the same property and mark it "fairly".
 5. The numbers of the neighbouring doors, their order and the odd and even sides help to settle \
 which door it is. Read them in Street View where you can.
 6. House numbers printed on the maps and address-register points are clues, not answers: they \
@@ -139,8 +144,9 @@ Every reply is one JSON object. To look, use action "view" with one of these aim
 - "pin": from panorama (its letter), face the red ring.
 - "view_point": look at a point of a view you already have. Give view (its number) and view_x, \
 view_y: the point's position in that picture, each from 0 to 1000 measured from its top left \
-corner. The panorama and the direction are worked out for you. Use this to zoom in on a door, a \
-plaque or a gate post.
+corner. Every view picture is 1000 by 1000 pixels, so these are pixel positions in it. The \
+panorama and the direction are worked out for you. Use this to zoom in on a door, a plaque or a \
+gate post.
 - "map_point": from panorama, face the point map_x, map_y on MAP 2 or MAP 3 (they show the same \
 area), each from 0 to 1000 measured from its top left corner.
 - "heading": from panorama, face the compass heading you give.
@@ -151,9 +157,11 @@ camera is about 2.5 m above the road, so doors are at or just below the horizon.
 To finish, use action "answer" with these fields:
 - number: as written at the door, including a letter suffix. "none" only if you looked closely \
 (fov 25 or less) at the door nearest the ring and around it and there is no number, or if the \
-maps and Street View show no building or entrance at the ring. "?" if you could not get a close, \
-clear look, or cannot tell which door is the record's. Never invent a number, and never work one \
-out from the neighbours' sequence alone.
+maps and Street View show no building or entrance at the ring. If you could not read the number \
+at the door, but Google's road map or a register point gives one for the building or plot the \
+ring is on, give that number with read_in_view 0. "?" if nothing gives a number, or you cannot \
+tell which door is the record's. Never invent a number, and never work one out from the \
+neighbours' sequence alone.
 - read_in_view: the number of the view in which you read this number at the record's door or its \
 gate; 0 if you did not read it there.
 - map_label: "yes" if Google's road map prints this number on the building or plot the ring is \
@@ -946,10 +954,11 @@ def work_record(
             messages.append(_user(caption + " There is no image for this view."))
         else:
             hint = (
-                " To look closer at something in this picture, use aim view_point with view "
-                f"{len(views)}."
+                f" The picture is {VIEW_SIDE} by {VIEW_SIDE} pixels. To look closer at something "
+                f"in this picture, use aim view_point with view {len(views)}."
             )
-            messages.append(_user(caption + hint, reader.image_part(image)))
+            picture = image.resize((VIEW_SIDE, VIEW_SIDE), Image.Resampling.LANCZOS)
+            messages.append(_user(caption + hint, reader.image_part(picture, max_side=VIEW_SIDE)))
             shown_view = caption
     return {**final, "panoramas": _offered(target, cameras), "steps": steps}, views
 
@@ -1225,6 +1234,7 @@ def _run(args, targets: Sequence[Target], folder: Path) -> tuple[dict[str, objec
             "max_views": args.max_views,
             "instruction_sha256": hashlib.sha256(INSTRUCTION.encode()).hexdigest(),
             "pushback_sha256": hashlib.sha256(PUSHBACK.encode()).hexdigest(),
+            "view_side": VIEW_SIDE,
             "close_fov": CLOSE_FOV,
             "min_close_views": MIN_CLOSE_VIEWS,
             "register_agree_m": REGISTER_AGREE_M,

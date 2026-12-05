@@ -589,7 +589,7 @@ class GatewayReader:
                 total=5,
                 connect=2,
                 backoff_factor=2,
-                status_forcelist=(429, 500, 502, 503, 504),
+                status_forcelist=(408, 429, 500, 502, 503, 504),
                 allowed_methods=None,  # reading an image twice is harmless
                 raise_on_status=False,
             )

@@ -386,6 +386,7 @@ class GatewayReaderTests(unittest.TestCase):
         self.assertEqual(reader.session.verify, "company.pem")
         retries = reader.session.get_adapter(self.URL).max_retries
         self.assertIn(429, retries.status_forcelist)
+        self.assertIn(408, retries.status_forcelist)  # the gateway's own timeout
         self.assertIsNone(retries.allowed_methods)
 
 

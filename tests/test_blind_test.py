@@ -202,6 +202,27 @@ class BlindTestTests(unittest.TestCase):
         )
         self.assertEqual(result["by_evidence"]["label"]["agree"], 1)
 
+    def test_a_registry_number_with_a_letter_in_front_agrees_in_both_spellings(self):
+        rows = [(3, "J 4821", 41.0, -8.0, None), (3, "4823 A", 41.0001, -8.0, None)]
+        rows += [(3, "4825 4827", 41.0002, -8.0, None), (3, "4829", 41.0003, -8.0, None)]
+        dataframe = pd.DataFrame(rows, columns=COLUMNS)
+        module = load()
+
+        def outcome(case, number):
+            filled = [{"ID": case, "NUMBER": number, "SURE": "sure"}]
+            return module.score(dataframe, filled)["confident_answers"]
+
+        agree = {"numbers_given": 1, "agree": 1, "differ_in_suffix_only": 0, "differ": 0}
+        differ = {"numbers_given": 1, "agree": 0, "differ_in_suffix_only": 0, "differ": 1}
+        self.assertEqual(outcome("c0001", "J4821"), agree)  # as on the plate
+        self.assertEqual(outcome("c0001", "4821"), agree)  # as counted before
+        self.assertEqual(outcome("c0001", "K4821"), differ)
+        self.assertEqual(outcome("c0002", "4823A"), agree)
+        self.assertEqual(outcome("c0002", "A4823"), differ)
+        self.assertEqual(outcome("c0004", "J4829"), differ)  # the registry has no letter
+        with self.assertRaises(ValueError):  # two numbers in the registry: not a scored row
+            outcome("c0003", "48254827")
+
     def test_cross_puts_person_and_model_side_by_side(self):
         self.make_sheet()
         person = {f"c{n:04d}": (self.label(f"c{n:04d}"), "sure", "", "") for n in range(4, 9)}
