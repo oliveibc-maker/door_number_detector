@@ -159,8 +159,10 @@ is 90.
 Work as a careful person would:
 1. Look at the maps first, from above. Find the exact centre of the red ring and decide
 which building or plot the record belongs to, and on which side of which street. The
-ring can be a few metres off, for example on the road. When it is on the road, the maps
-do not settle the side of the street: look at the doors on both sides.
+ring is often not on the roof but on the road or pavement just in front of the door it
+stands for: then the record's door is on the side of the street the ring is nearest to.
+Only when the ring is in the middle of the road do the maps not settle the side: look at
+the doors on both sides.
 2. Then use Street View. The lettered blue dots are the places where photographs exist.
 Start at the panorama nearest the ring with aim "pin". A panorama often stands on a back
 or parallel street or does not show the building at all, so choose the panorama and the
@@ -457,10 +459,12 @@ Do not build these. They are listed so that nobody mistakes them for forgotten w
   find the door to point at.
 - A second model call that re-reads the cited view to verify the number.
 - More than 12 panoramas or a radius over 45 m.
-- Any change to the maps. Whether the aerial photograph shows the pin where a person
-  sees it on Google's satellite image is not checked: the model said the pin was off
-  the building on 16 of its 31 answers, the person on none of theirs. The user decides
-  whether map images may be opened to check it.
+- Any change to the maps. The model said the pin was off the building on 16 of its 31
+  answers, the person on none of theirs. The user explained on 2026-12-05 that this is
+  wording, not a different picture: "on the building" in their answers mostly meant on
+  the road right in front of the door. Step 1 of the instruction says so. Whether the
+  aerial photograph and Google's satellite image differ by a few metres is still not
+  measured; nothing in this plan depends on it.
 - Building any of this into the web application.
 
 ## After the code (the user runs these; each needs the user's go)
