@@ -3,11 +3,14 @@ alone? Step H1 of docs/agents/human-method-plan.md. Counts only.
 
 `sheet` writes a workbook to fill in by hand: a row id and a Google Maps link to each
 pin, never the registry number. `score` compares the filled sheet with the registry.
+`cross` puts the person's and the model's sheets side by side against the registry.
 On 402:
     %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py sheet C:\\dnd\\eval\\n3\\dev.xlsx
         --output C:\\dnd\\eval\\blind-sheet.xlsx
     %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py score C:\\dnd\\eval\\n3\\dev.xlsx
         C:\\dnd\\eval\\blind-sheet.xlsx
+    %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py cross C:\\dnd\\eval\\n3\\dev.xlsx
+        C:\\dnd\\eval\\blind-sheet.xlsx C:\\dnd\\eval\\h2-answers.xlsx
 No network. Prints counts and row ids only: no numbers, coordinates or street ids.
 """
 
@@ -50,6 +53,10 @@ CANNOT_TELL = {"?"}
 # Fixed before the run: the share of confident answers that differ from the registry.
 PERSON_CAN_SHARE = 0.10
 BUSINESS_DECIDES_SHARE = 0.25
+# The bar for the model in step H2, agreed after H1 and before it was built. An answer
+# is a confident number; anything but the registry number is wrong.
+BAR_WRONG_SHARE = 0.25
+BAR_ANSWERED_SHARE = 0.50
 INSTRUCTIONS = (
     "Open each MAP link and find the door number as you normally would.",
     "Do not look the record up anywhere else: the point is to work from the pin alone.",
@@ -207,6 +214,18 @@ def band(numbers_given: int, differing: int) -> dict[str, object]:
     return {"differing_share": round(share, 3), "band": name}
 
 
+def h2_bar(rows: int, answered: int, wrong: int) -> dict[str, object]:
+    answered_share = answered / rows if rows else 0.0
+    wrong_share = wrong / answered if answered else None
+    return {
+        "answered_share": round(answered_share, 3),
+        "wrong_share": None if wrong_share is None else round(wrong_share, 3),
+        "passes": wrong_share is not None
+        and wrong_share <= BAR_WRONG_SHARE
+        and answered_share >= BAR_ANSWERED_SHARE,
+    }
+
+
 def score(dataframe: pd.DataFrame, filled: list[dict[str, str]]) -> dict[str, object]:
     labels = {str(row["case"]): _label(row) for row in _cases(dataframe)}
     unknown = sorted({row["ID"] for row in filled if labels.get(row["ID"]) is None})
@@ -241,10 +260,76 @@ def score(dataframe: pd.DataFrame, filled: list[dict[str, str]]) -> dict[str, ob
         "by_what_decided": {name: _tally(outcomes) for name, outcomes in sorted(by_reason.items())},
         "by_pin_misplaced": {name: _tally(outcomes) for name, outcomes in sorted(by_pin.items())},
         "rule": band(len(confident), len(confident) - confident.count("agree")),
+        "h2_bar": h2_bar(len(filled), len(confident), len(confident) - confident.count("agree")),
     }
     if unclear:
         result["ids_with_an_answer_that_is_not_one_number"] = unclear
     return result
+
+
+def _confident(filled: list[dict[str, str]]) -> dict[str, str | None]:
+    """Per row id the one number given as sure or fairly, else None."""
+    numbers = {}
+    for row in filled:
+        _, number = _answer(row.get("NUMBER", ""))
+        numbers[row["ID"]] = number if _choice(row.get("SURE", ""), SURE) in CONFIDENT else None
+    return numbers
+
+
+def cross(
+    dataframe: pd.DataFrame, person: list[dict[str, str]], model: list[dict[str, str]]
+) -> dict[str, object]:
+    """The person's and the model's confident numbers side by side, each against the
+    registry. Shows how much of the model's error the person shares."""
+    labels = {str(row["case"]): _label(row) for row in _cases(dataframe)}
+    first, second = _confident(person), _confident(model)
+    if first.keys() != second.keys():
+        raise ValueError("the two sheets do not hold the same row ids")
+    unknown = [case for case in first if labels.get(case) is None]
+    if unknown:
+        raise ValueError(f"{len(unknown)} sheet ids are not rows of this workbook")
+    groups: dict[str, list[str]] = {
+        name: [] for name in ("same", "person_differs", "model_differs", "person", "model")
+    }
+    neither = 0
+    shared_ids = []
+    for case in sorted(first):
+        a, b, label = first[case], second[case], str(labels[case])
+        if a is not None and b is not None:
+            if a == b:
+                groups["same"].append(_compare(a, label))
+                if groups["same"][-1] != "agree":
+                    shared_ids.append(case)
+            else:
+                groups["person_differs"].append(_compare(a, label))
+                groups["model_differs"].append(_compare(b, label))
+        elif a is not None:
+            groups["person"].append(_compare(a, label))
+        elif b is not None:
+            groups["model"].append(_compare(b, label))
+        else:
+            neither += 1
+    model_answers = [*groups["same"], *groups["model_differs"], *groups["model"]]
+    wrong_elsewhere = [*groups["model_differs"], *groups["model"]]
+    return {
+        "rows": len(first),
+        "neither_answered": neither,
+        "both_gave_the_same_number": _tally(groups["same"]),
+        "both_answered_with_different_numbers": {
+            "person": _tally(groups["person_differs"]),
+            "model": _tally(groups["model_differs"]),
+        },
+        "only_the_person_answered": _tally(groups["person"]),
+        "only_the_model_answered": _tally(groups["model"]),
+        # Not the pre-set score: the model's bar if, wherever the two gave the same
+        # number, that number is right and the registry is not.
+        "h2_bar_if_the_shared_numbers_are_right": h2_bar(
+            len(first),
+            len(model_answers),
+            len(wrong_elsewhere) - wrong_elsewhere.count("agree"),
+        ),
+        "ids_where_both_gave_the_same_number_and_the_registry_differs": shared_ids,
+    }
 
 
 def main(argv=None) -> int:
@@ -261,6 +346,10 @@ def main(argv=None) -> int:
     scoring = commands.add_parser("score", help="score a filled sheet")
     scoring.add_argument("workbook", type=Path, help="the same development workbook")
     scoring.add_argument("sheet", type=Path)
+    crossing = commands.add_parser("cross", help="the person and the model side by side")
+    crossing.add_argument("workbook", type=Path, help="the same development workbook")
+    crossing.add_argument("person", type=Path, help="the person's filled sheet")
+    crossing.add_argument("model", type=Path, help="the model's answers in the same layout")
     args = parser.parse_args(argv)
     if args.command == "sheet":
         if not 1 <= args.rows <= 200:
@@ -276,6 +365,8 @@ def main(argv=None) -> int:
             if not chosen:
                 parser.error("no eligible rows in the workbook")
             write_sheet(chosen, args.output)
+        elif args.command == "cross":
+            result = cross(dataframe, read_sheet(args.person), read_sheet(args.model))
         else:
             result = score(dataframe, read_sheet(args.sheet))
     except OSError as exc:

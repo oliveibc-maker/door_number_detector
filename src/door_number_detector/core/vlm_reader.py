@@ -617,36 +617,54 @@ class GatewayReader:
         self._count(usage, refused=refused, payload=payload, doors_dropped=dropped)
         return records
 
+    def chat(
+        self,
+        messages: list[dict[str, object]],
+        name: str,
+        schema: dict[str, object],
+        *,
+        max_tokens: int = 8192,
+    ) -> tuple[object | None, bool]:
+        """(answer as JSON or None, whether the model declined) for one turn of a
+        conversation, counted in `usage`; failures raise GatewayError."""
+        payload, refused, usage = self._send(messages, name, schema, max_tokens)
+        self._count(usage, refused=refused, payload=payload)
+        return payload, refused
+
+    def image_part(self, image: Image.Image, *, max_side: int | None = None) -> dict[str, object]:
+        """An image as a message content part, sent at high detail."""
+        encoded = base64.standard_b64encode(
+            encode_jpeg(image, max_side=max_side or self.max_side)
+        ).decode("ascii")
+        return {
+            "type": "image_url",
+            "image_url": {"url": "data:image/jpeg;base64," + encoded, "detail": "high"},
+        }
+
     def _ask(
         self, rgb: Image.Image, instruction: str, name: str, schema: dict[str, object]
     ) -> tuple[object | None, bool, dict]:
         """(answer as JSON or None, whether the model declined, token usage) for one image
         and instruction; transport and HTTP failures raise GatewayError."""
-        encoded = base64.standard_b64encode(encode_jpeg(rgb, max_side=self.max_side)).decode(
-            "ascii"
-        )
+        content = [self.image_part(rgb), {"type": "text", "text": instruction}]
+        # 4096 is the name the gateway is known to take; includes the model's reasoning.
+        return self._send([{"role": "user", "content": content}], name, schema, 4096)
+
+    def _send(
+        self,
+        messages: list[dict[str, object]],
+        name: str,
+        schema: dict[str, object],
+        max_tokens: int,
+    ) -> tuple[object | None, bool, dict]:
         request: dict[str, object] = {
             "model": self.model,
-            "max_tokens": 4096,  # the name the gateway is known to take; includes the model's reasoning
+            "max_tokens": max_tokens,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": name, "strict": True, "schema": schema},
             },
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": "data:image/jpeg;base64," + encoded,
-                                "detail": "high",
-                            },
-                        },
-                        {"type": "text", "text": instruction},
-                    ],
-                }
-            ],
+            "messages": messages,
         }
         if self.reasoning_effort != "omit":
             request["reasoning_effort"] = self.reasoning_effort

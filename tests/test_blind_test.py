@@ -144,6 +144,64 @@ class BlindTestTests(unittest.TestCase):
             {"differing_share": 0.286, "band": "the_pin_does_not_identify_the_door"},
         )
 
+    def test_cross_puts_person_and_model_side_by_side(self):
+        self.make_sheet()
+        person = {f"c{n:04d}": (self.label(f"c{n:04d}"), "sure", "", "") for n in range(4, 9)}
+        person["c0008"] = ("4999", "sure", "", "")  # shared with the model, registry differs
+        person["c0009"] = (self.label("c0009"), "fairly", "", "")  # the model differs
+        person["c0010"] = (self.label("c0010"), "sure", "", "")  # only the person
+        person["c0011"] = ("?", "", "", "")
+        person["c0012"] = ("4998", "guess", "", "")  # a guess is not an answer
+        model = {case: answer for case, answer in person.items() if case <= "c0008"}
+        model["c0009"] = ("4997", "fairly", "", "")
+        model["c0011"] = ("4996", "sure", "", "")  # only the model, wrong
+        model["c0012"] = (self.label("c0012"), "fairly", "", "")  # only the model, right
+        self.fill(person)
+        self.sheet.rename(self.root / "person.xlsx")
+        self.make_sheet()
+        self.fill(model)
+
+        code, output, errors = self.run_main(
+            "cross", self.workbook, self.root / "person.xlsx", self.sheet
+        )
+
+        self.assertEqual(code, 0, errors)
+        for secret in ("48", "49", "41.0", "-8.0"):
+            self.assertNotIn(secret, output)
+        result = json.loads(output)
+        self.assertEqual(result["rows"], 12)
+        self.assertEqual(result["neither_answered"], 3)
+        self.assertEqual(
+            result["both_gave_the_same_number"],
+            {"numbers_given": 5, "agree": 4, "differ_in_suffix_only": 0, "differ": 1},
+        )
+        different = result["both_answered_with_different_numbers"]
+        self.assertEqual((different["person"]["agree"], different["model"]["differ"]), (1, 1))
+        self.assertEqual(result["only_the_person_answered"]["agree"], 1)
+        self.assertEqual(
+            result["only_the_model_answered"],
+            {"numbers_given": 2, "agree": 1, "differ_in_suffix_only": 0, "differ": 1},
+        )
+        self.assertEqual(
+            result["h2_bar_if_the_shared_numbers_are_right"],
+            {"answered_share": 0.667, "wrong_share": 0.25, "passes": True},
+        )
+        self.assertEqual(
+            result["ids_where_both_gave_the_same_number_and_the_registry_differs"], ["c0008"]
+        )
+
+    def test_cross_refuses_sheets_with_different_rows(self):
+        self.make_sheet("--rows", "8")
+        self.sheet.rename(self.root / "person.xlsx")
+        self.make_sheet("--rows", "9")
+
+        code, _, errors = self.run_main(
+            "cross", self.workbook, self.root / "person.xlsx", self.sheet
+        )
+
+        self.assertEqual(code, 2)
+        self.assertIn("same row ids", errors)
+
     def test_the_rule_has_three_bands_fixed_in_advance(self):
         band = load().band
 
