@@ -5,6 +5,8 @@ Follows `docs/agents/door-sequence-plan.md`, which stopped before its paid step 
 Step H1 ran on 2026-12-03 and landed in the middle band ("H1 result"). The user then agreed
 the bar for H2: at most 25% wrong with at least 50% answered. H2 ran on the 50 rows on
 2026-12-05 and failed the bar: 39% wrong with 62% answered ("Run 4"). H3 is the user's. The
+gaps found in the agent's own code after Run 4, and the plan to close them and test again
+on fresh rows, are in `docs/agents/h2-harness-plan.md`. The
 user runs every paid step and every step on 402; all output stays count-only, as in the earlier plans.
 
 ## Why this plan exists
