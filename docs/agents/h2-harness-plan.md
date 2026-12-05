@@ -752,3 +752,64 @@ digit was misread.
 
 17 rows cannot carry this result alone: one row is 6 to 7 points of the wrong share. The
 model is also no longer the one this plan fixed. Both go to the user before run B or C.
+
+## Run B (2026-12-05)
+
+The 50 rows of the first blind sheet, commit `fc9539b`, `Core: Claude Sonnet 5.5`, output
+folder `v2-spent-sonnet`. The user allowed the model and the run. These rows are used up:
+this is a check before run C, not the result.
+
+| Model's answer | Records |
+|---|---|
+| Confident number: `read` (10 `sure`, 7 `fairly`) | 17 |
+| Confident number: `label_confirmed` (`fairly`) | 12 |
+| Number given as a guess, not counted (9 `register`, 2 `label`) | 11 |
+| `none` | 7 |
+| `?` | 3 |
+
+58% answered. Views per record: median 7, at most 15; 7 pushes. Spent: EUR 1.96 Street
+View (306 images), 6.27 million gateway input tokens.
+
+`compare` against the person's sheet, confident numbers only. This is agreement with the
+person, not correctness.
+
+| | Sonnet, run B | Luna, Run 4 |
+|---|---|---|
+| Both answered, same number | 21 | 21 |
+| Both answered, differ only in the suffix | 0 | 1 |
+| Both answered, differ | 2 | 1 |
+| Only the person answered | 8 | 8 |
+| Only the model answered | 6 | 8 |
+| Neither answered | 13 | 11 |
+
+Scored on 402 against the registry (2026-12-05), with the prefix-letter decision:
+
+| | Given | Agree | Differ only in the suffix | Differ |
+|---|---|---|---|---|
+| All confident numbers | 29 | 22 | 1 | 6 |
+| `sure` (all `read`) | 10 | 10 | 0 | 0 |
+| `fairly`, `read` | 7 | 3 | 1 | 3 |
+| `fairly`, `label_confirmed` | 12 | 9 | 0 | 3 |
+| Guesses, not counted | 11 | 5 | 0 | 6 |
+| Luna, Run 4, for comparison | 31 | 19 | 2 | 10 |
+| Person, H1, for comparison | 31 | 25 | 2 | 4 |
+
+**24% wrong with 58% answered: the bar is met on these rows, by one answer** (8 wrong of
+29 would be 28%). `cross`: of the 21 numbers the model shares with the person 19 agree
+with the registry; of the 6 only the model gave, 3 do; where the two differ, the person
+is right or differs only in the suffix both times, the model neither time.
+
+These rows are used up, so this is not the result. Nothing is revised after it: the two
+revisions are spent (revision 1 and the model), and no rule that keeps 50% answered does
+better here. Run C decides, with commit `fc9539b` and `Core: Claude Sonnet 5.5` frozen.
+
+## Run C: settings fixed before it runs (2026-12-05)
+
+- Rows: all 77 rows of the development workbook that are eligible and were in no earlier
+  sheet (`sheet --exclude --rows 100` on 402: 77 eligible, 50 excluded). The plan said 50;
+  the user took every fresh row, because at an error rate near the bar a run of 50 can
+  fall on either side by chance. No fresh rows of this workbook are left afterwards.
+- Code: commit `fc9539b`. Model: `Core: Claude Sonnet 5.5`, medium reasoning,
+  `--address-db`, no `--geocode`, at most 25 views.
+- Run once; scored once on 402 with `blind_test.py score`. The bar is unchanged: at most
+  25% of confident answers wrong, with at least 50% of records answered (39 of 77).
