@@ -67,12 +67,16 @@ BLANK_STD = 12.0  # outside the photograph's coverage the service returns a plai
 MAP_SIZE = 640
 MAP_SCALE = 2
 ADDRESS_RADIUS_M = 40.0
+REGISTER_AGREE_M = 15.0  # a register point this near the pin is a second source
 DEFAULT_FOV = 60
 FOV_RANGE = (15, 90)
-PITCH_RANGE = (-30, 30)
+PITCH_RANGE = (-45, 45)
 REASONING_EFFORT = "medium"
 MAX_INVALID = 3
-MAX_EXTRA_TURNS = 5
+# An answer without a read number and with fewer close views than this is sent back once.
+CLOSE_FOV = 25
+MIN_CLOSE_VIEWS = 3
+MAX_EXTRA_TURNS = 6
 MAX_INPUT_TOKENS = 25_000_000
 GATEWAY_TIMEOUT_S = 300
 
@@ -80,49 +84,97 @@ GATEWAY_TIMEOUT_S = 300
 MAP_COST_USD = 0.002
 GEOCODE_COST_USD = 0.005
 
-SHEET_COLUMNS = ("ID", "MAP", "NUMBER", "SURE", "DECIDED_BY", "PIN_MISPLACED", "NOTES")
+SHEET_COLUMNS = (
+    "ID",
+    "MAP",
+    "NUMBER",
+    "SURE",
+    "DECIDED_BY",
+    "PIN_MISPLACED",
+    "NOTES",
+    "EVIDENCE",
+)
 SURE = ("sure", "fairly", "guess")
 CONFIDENT = ("sure", "fairly")
+# What a number rests on, as `_weigh` decides it.
+EVIDENCE = ("read", "label_confirmed", "label", "register", "neighbours", "nothing")
 DECIDED_BY = ("pin on the building", "numbers of the neighbours", "other")
-AIMS = ("pin", "map_point", "heading", "none")
+AIMS = ("pin", "map_point", "view_point", "heading", "none")
 LETTERS = "ABCDEFGHIJKL"
 _STATUS = re.compile(r"[A-Z_]{1,40}")
 
 INSTRUCTION = """\
-You find the door number of one record in a database. The record has only a coordinate, \
-shown as the red ring on three top-down maps: two aerial photographs and Google's road \
-map, which shows house numbers where Google has them. Maps are north-up: up is compass \
-heading 0, right is 90.
+You find the door number of one record in a database. The record is one door: a house door, a \
+gate, a shop door or a garage door. It has only a coordinate, shown as the red ring on three \
+top-down maps: two aerial photographs and Google's road map, which prints house numbers where \
+Google has them. Maps are north-up: up is compass heading 0, right is 90.
 
 Work as a careful person would:
-1. Look at the maps first, from above. Find the exact centre of the red ring and decide \
-which building or plot the record belongs to, and on which side of which street. The pin \
-can be a few metres off, for example on the road.
-2. Then use Street View to look at that building. The lettered blue dots are the places \
-where photographs exist. A panorama often faces the wrong way, stands on a back or \
-parallel street, or does not show the building at all, so choose the panorama and the \
-direction yourself.
-3. Move between panoramas, turn, and zoom in (a smaller field of view) until you can read \
-the number on the entrance that belongs to the record. A large building can have several \
-entrances. The numbers of the neighbours, their order and the odd and even sides help to \
-settle which door it is.
-4. House numbers printed on the maps, Google's addresses and address-register points are \
-clues, not answers: they often belong to a neighbouring building. Prefer a number you can \
-read on the building itself.
+1. Look at the maps first, from above. Find the exact centre of the red ring and decide which \
+building or plot the record belongs to, and on which side of which street. The ring is often not \
+on the roof but on the road or pavement just in front of the door it stands for: then the \
+record's door is on the side of the street the ring is nearest to. Only when the ring is in the \
+middle of the road do the maps not settle the side: look at the doors on both sides.
+2. Then use Street View. The lettered blue dots are the places where photographs exist. Start at \
+the panorama nearest the ring with aim "pin". A panorama often stands on a back or parallel \
+street or does not show the building at all, so choose the panorama and the direction yourself. \
+A door hidden from one panorama is often plain from the next one along the street: try the \
+panoramas on both sides of the nearest one.
+3. Find the door nearest the ring and look at it closely. A door number is small: in a wide view \
+you usually cannot see it, so a wide view never shows that there is no number. Point at the door \
+with aim "view_point" and a field of view of 15 to 25. The number can be above the door, beside \
+it, on the door, or on the gate post, wall or letter box at the street. If a close view misses \
+the door, point again.
+4. The answer is the number of the door nearest the ring, not of the building's main entrance. A \
+garage or side door with its own number, such as 3A beside 3, is a record of its own: when the \
+ring is at that door, its number is the answer. When the door nearest the ring has no number of \
+its own, give the number of the entrance of the same property and mark it "fairly".
+5. The numbers of the neighbouring doors, their order and the odd and even sides help to settle \
+which door it is. Read them in Street View where you can.
+6. House numbers printed on the maps and address-register points are clues, not answers: they \
+often belong to a neighbouring building. Use them to know what to look for, then read the number \
+on the building itself.
 
-Answer with the number as written on the door, including a letter suffix. Answer "none" \
-if the entrance has no number or there is no building, and "?" if you cannot tell. Never \
-invent a number. "sure": you read it on the right entrance. "fairly": good but indirect \
-or slightly doubtful evidence, such as only a map label. "guess": little to go on.
+Every reply is one JSON object. To look, use action "view" with one of these aims:
+- "pin": from panorama (its letter), face the red ring.
+- "view_point": look at a point of a view you already have. Give view (its number) and view_x, \
+view_y: the point's position in that picture, each from 0 to 1000 measured from its top left \
+corner. The panorama and the direction are worked out for you. Use this to zoom in on a door, a \
+plaque or a gate post.
+- "map_point": from panorama, face the point map_x, map_y on MAP 2 or MAP 3 (they show the same \
+area), each from 0 to 1000 measured from its top left corner.
+- "heading": from panorama, face the compass heading you give.
+Set fov (15 to 90; smaller is closer). For the aims other than "view_point", set pitch: the \
+camera is about 2.5 m above the road, so doors are at or just below the horizon. Use pitch 0, or \
+-5 to -10 for a door nearer than about 8 m. Look up only for a number high on a wall.
 
-Every reply is one JSON object. To look, use action "view" with panorama (its letter) and \
-aim: "pin" faces the red ring; "map_point" faces the point map_x, map_y on MAP 2 or MAP 3 \
-(they show the same area), each from 0 to 1000 measured from its top left corner; "heading" uses the compass heading you \
-give. Set pitch (-30 to 30, usually 0 to 10) and fov (15 to 90; smaller is closer). To \
-finish, use action "answer" with number, sure, decided_by and pin_misplaced. Fill the \
-fields you do not need with "none", "" or 0. In reasoning, say briefly what you see and \
+To finish, use action "answer" with these fields:
+- number: as written at the door, including a letter suffix. "none" only if you looked closely \
+(fov 25 or less) at the door nearest the ring and around it and there is no number, or if the \
+maps and Street View show no building or entrance at the ring. "?" if you could not get a close, \
+clear look, or cannot tell which door is the record's. Never invent a number, and never work one \
+out from the neighbours' sequence alone.
+- read_in_view: the number of the view in which you read this number at the record's door or its \
+gate; 0 if you did not read it there.
+- map_label: "yes" if Google's road map prints this number on the building or plot the ring is \
+on, otherwise "no".
+- neighbours_read: "yes" if you read in Street View the numbers of the doors on both sides of \
+the record's door and this number fits between them, otherwise "no".
+- sure: "sure" if you read it on the right door; "fairly" if you read it with some doubt about \
+the door or a digit; "guess" if you did not read it.
+- decided_by: what settled which door it is.
+- pin_misplaced: "yes" only if the ring is not on or beside the building or plot of the door you \
+chose.
+Fill the fields you do not need with "none", "" or 0. In reasoning, say briefly what you see and \
 why you do the next thing.
 """
+
+PUSHBACK = """\
+You have not read a number, and {left} views are left. Before you answer, look closely \
+(aim view_point, fov 15 to 25) at the door nearest the red ring from the nearest panorama and \
+from the next one along the street: above and beside the door, and the gate post or wall at \
+the street. Then answer. If there is no building or entrance at the ring, answer again as \
+before."""
 
 _PROPERTIES: dict[str, object] = {
     "reasoning": {"type": "string"},
@@ -131,10 +183,16 @@ _PROPERTIES: dict[str, object] = {
     "aim": {"type": "string", "enum": list(AIMS)},
     "map_x": {"type": "integer"},
     "map_y": {"type": "integer"},
+    "view": {"type": "integer"},
+    "view_x": {"type": "integer"},
+    "view_y": {"type": "integer"},
     "heading": {"type": "number"},
     "pitch": {"type": "number"},
     "fov": {"type": "number"},
     "number": {"type": "string"},
+    "read_in_view": {"type": "integer"},
+    "map_label": {"type": "string", "enum": ["yes", "no", "none"]},
+    "neighbours_read": {"type": "string", "enum": ["yes", "no", "none"]},
     "sure": {"type": "string", "enum": [*SURE, "none"]},
     "decided_by": {"type": "string", "enum": [*DECIDED_BY, "none"]},
     "pin_misplaced": {"type": "string", "enum": ["no", "yes", "none"]},
@@ -519,15 +577,50 @@ def _valid_step(payload: object) -> dict | None:
     if not isinstance(payload, dict) or payload.get("action") not in ("view", "answer"):
         return None
     step = {name: payload.get(name) for name in _PROPERTIES}
-    texts = ("reasoning", "panorama", "aim", "number", "sure", "decided_by", "pin_misplaced")
+    texts = (
+        "reasoning",
+        "panorama",
+        "aim",
+        "number",
+        "map_label",
+        "neighbours_read",
+        "sure",
+        "decided_by",
+        "pin_misplaced",
+    )
     for name in texts:
         step[name] = str(step[name] or "")
-    for name in ("map_x", "map_y", "heading", "pitch", "fov"):
+    numbers = ("map_x", "map_y", "view", "view_x", "view_y", "heading", "pitch", "fov")
+    for name in (*numbers, "read_in_view"):
         value = step[name]
         if isinstance(value, bool) or not isinstance(value, int | float):
             value = 0
         step[name] = value if math.isfinite(value) else 0
     return step
+
+
+def direction_of_point(
+    heading: float, pitch: float, fov: float, x: float, y: float
+) -> tuple[float, float]:
+    """Compass heading and pitch of the point (x, y) of a square Street View image
+    taken at `heading`, `pitch` and horizontal field of view `fov`. x and y run from
+    0 to 1000 from the top left corner. The image is a rectilinear projection."""
+    half = math.tan(math.radians(fov) / 2)
+    right = (x / 1000 * 2 - 1) * half
+    up = (1 - y / 1000 * 2) * half
+    h, p = math.radians(heading), math.radians(pitch)
+    east = math.sin(h) * math.cos(p) + right * math.cos(h) - up * math.sin(h) * math.sin(p)
+    north = math.cos(h) * math.cos(p) - right * math.sin(h) - up * math.cos(h) * math.sin(p)
+    above = math.sin(p) + up * math.cos(p)
+    return (
+        math.degrees(math.atan2(east, north)) % 360,
+        math.degrees(math.atan2(above, math.hypot(east, north))),
+    )
+
+
+def _view_number(value: float, taken: int) -> int | None:
+    """`value` as the number of one of the `taken` views, or None."""
+    return int(value) if value == int(value) and 1 <= value <= taken else None
 
 
 def _heading(step: dict, camera: CameraPosition, target: Target) -> float | None:
@@ -550,22 +643,67 @@ def _heading(step: dict, camera: CameraPosition, target: Target) -> float | None
 
 
 def _view(
-    step: dict, cameras: dict[str, CameraPosition], target: Target
+    step: dict, cameras: dict[str, CameraPosition], target: Target, views: Sequence[dict]
 ) -> tuple[str, CameraPosition, int, int, int] | str:
     """(panorama letter, camera, heading, pitch, fov) of a view step, or what is wrong."""
-    letter = step["panorama"].strip().upper()
-    camera = cameras.get(letter)
-    if camera is None:
-        return "There is no panorama with that letter."
-    heading = _heading(step, camera, target)
-    if heading is None:
-        return "Give aim pin, map_point (map_x, map_y from 0 to 1000) or heading."
-    pitch = min(max(step["pitch"], PITCH_RANGE[0]), PITCH_RANGE[1])
+    heading: float | None
+    if step["aim"] == "view_point":
+        number = _view_number(step["view"], len(views))
+        if number is None:
+            return "There is no view with that number."
+        if not (0 <= step["view_x"] <= 1000 and 0 <= step["view_y"] <= 1000):
+            return "Give view_x and view_y from 0 to 1000."
+        earlier = views[number - 1]
+        letter = earlier["panorama"]
+        camera = cameras[letter]
+        heading, pitch = direction_of_point(
+            earlier["heading"], earlier["pitch"], earlier["fov"], step["view_x"], step["view_y"]
+        )
+    else:
+        letter = step["panorama"].strip().upper()
+        if letter not in cameras:
+            return "There is no panorama with that letter."
+        camera = cameras[letter]
+        heading = _heading(step, camera, target)
+        if heading is None:
+            return (
+                "Give aim pin, view_point (view, view_x, view_y), "
+                "map_point (map_x, map_y from 0 to 1000) or heading."
+            )
+        pitch = step["pitch"]
+    pitch = min(max(pitch, PITCH_RANGE[0]), PITCH_RANGE[1])
     fov = min(max(step["fov"] or DEFAULT_FOV, FOV_RANGE[0]), FOV_RANGE[1])
     return letter, camera, round(heading) % 360, round(pitch), round(fov)
 
 
-def _answer(step: dict) -> dict[str, str]:
+def _register_agrees(number: str, points: Sequence[AddressPoint]) -> bool:
+    values = parse_ocr_text(number)
+    return len(values) == 1 and any(
+        values[0] in point.numbers and point.distance_m <= REGISTER_AGREE_M for point in points
+    )
+
+
+def _weigh(
+    step: dict, number: str, views: Sequence[dict], points: Sequence[AddressPoint]
+) -> tuple[str, str]:
+    """(what a number rests on, how sure it is written). The model reports what it saw; a
+    number it did not read is confident only when two independent sources agree."""
+    cited = _view_number(step["read_in_view"], len(views))
+    if cited is not None and views[cited - 1]["shown"]:
+        # A number without a stated certainty counts as the weakest.
+        return "read", step["sure"] if step["sure"] in SURE else "guess"
+    label = step["map_label"] == "yes"
+    register = _register_agrees(number, points)
+    neighbours = step["neighbours_read"] == "yes"
+    if label and (register or neighbours):
+        return "label_confirmed", "fairly"
+    for evidence, held in (("label", label), ("register", register), ("neighbours", neighbours)):
+        if held:
+            return evidence, "guess"
+    return "nothing", "guess"
+
+
+def _answer(step: dict, views: Sequence[dict], points: Sequence[AddressPoint]) -> dict[str, str]:
     text = ILLEGAL_CHARACTERS_RE.sub("", step["number"]).strip()[:20]
     if text.lower() in ("", "?"):
         number = "?"
@@ -574,10 +712,12 @@ def _answer(step: dict) -> dict[str, str]:
     else:
         number = text
     given = number not in ("?", "none")
+    evidence, sure = _weigh(step, number, views, points) if given else ("", "")
     return {
         "number": number,
-        # A number without a stated certainty counts as the weakest.
-        "sure": (step["sure"] if step["sure"] in SURE else "guess") if given else "",
+        "sure": sure,
+        "evidence": evidence,
+        "model_sure": step["sure"] if given else "",
         "decided_by": step["decided_by"] if given and step["decided_by"] in DECIDED_BY else "",
         "pin_misplaced": step["pin_misplaced"]
         if given and step["pin_misplaced"] in ("no", "yes")
@@ -587,7 +727,49 @@ def _answer(step: dict) -> dict[str, str]:
 
 
 def _unanswered(reason: str) -> dict[str, str]:
-    return {"number": "?", "sure": "", "decided_by": "", "pin_misplaced": "", "note": reason}
+    return {
+        "number": "?",
+        "sure": "",
+        "evidence": "",
+        "model_sure": "",
+        "decided_by": "",
+        "pin_misplaced": "",
+        "note": reason,
+    }
+
+
+def _gave_up_early(
+    answer: dict[str, str],
+    cameras: Sequence[CameraPosition],
+    views: Sequence[dict],
+    max_views: int,
+) -> bool:
+    """Whether the model answers without a read number after hardly looking closely,
+    although it still could."""
+    close = sum(view["shown"] and view["fov"] <= CLOSE_FOV for view in views)
+    return (
+        bool(cameras)
+        and answer["evidence"] != "read"
+        and close < MIN_CLOSE_VIEWS
+        and len(views) < max_views
+    )
+
+
+def _offered(target: Target, cameras: Sequence[CameraPosition]) -> list[dict[str, object]]:
+    """The panoramas offered to the model, as the record keeps them: no position, no id."""
+    pin = CameraPosition(target.latitude, target.longitude, None, False)
+    return [
+        {
+            "letter": letter,
+            "distance_m": round(StreetViewFetcher.distance_m(camera, pin)),
+            "heading_to_pin": round(
+                StreetViewFetcher.heading_to_target(camera, pin.latitude, pin.longitude)
+            )
+            % 360,
+            "date": camera.date,
+        }
+        for letter, camera in zip(LETTERS, cameras)
+    ]
 
 
 def _opening(
@@ -633,8 +815,9 @@ def work_record(
     geocode: bool = False,
     max_views: int = MAX_VIEWS,
     max_input_tokens: int = MAX_INPUT_TOKENS,
-) -> tuple[dict[str, str], list[dict[str, object]]]:
-    """Let the model work one record; returns its answer and the views it took."""
+) -> tuple[dict[str, object], list[dict[str, object]]]:
+    """Let the model work one record; returns its answer, which also keeps the panoramas
+    offered and every step the model gave, and the views it took."""
     centre = (target.latitude, target.longitude)
     cameras = nearby_panoramas(street_view, *centre)
     by_letter = dict(zip(LETTERS, cameras))
@@ -672,7 +855,10 @@ def work_record(
         _user(*_opening(target, cameras, shown, clues, max_views)),
     ]
     views: list[dict[str, object]] = []
+    steps: list[dict[str, object]] = []  # every valid step, with what came of it
+    final = _unanswered("no valid answer within the limits")
     invalid = 0
+    pushed_back = False
     shown_view = ""  # the caption of the view image in the last message, if one is
     for _ in range(max_views + MAX_EXTRA_TURNS):
         if store.ledger["gateway_input_tokens"] >= max_input_tokens:
@@ -685,6 +871,7 @@ def work_record(
             if not (shown_view and str(exc).startswith("HTTP 400")):
                 raise
             messages[-1] = _user(shown_view + " This image could not be shown.")
+            views[-1]["shown"] = False
             shown_view = ""
             store.add(images_refused_by_gateway=1)
             continue
@@ -695,7 +882,8 @@ def work_record(
             gateway_output_tokens=reader.usage.output_tokens - before[1],
         )
         if refused:
-            return _unanswered("the model declined"), views
+            final = _unanswered("the model declined")
+            break
         step = _valid_step(payload)
         view: tuple[str, CameraPosition, int, int, int] | str
         if step is None:
@@ -703,12 +891,23 @@ def work_record(
         else:
             messages.append({"role": "assistant", "content": json.dumps(step)})
             if step["action"] == "answer":
-                return _answer(step), views
+                answer = _answer(step, views, points)
+                if pushed_back or not _gave_up_early(answer, cameras, views, max_views):
+                    steps.append({**step, "outcome": "answer"})
+                    final = answer
+                    break
+                pushed_back = True
+                steps.append({**step, "outcome": "pushback"})
+                store.add(pushbacks=1)
+                messages.append(_user(PUSHBACK.format(left=max_views - len(views))))
+                continue
             if len(views) >= max_views:
                 view = "No views are left. Reply with action answer."
             else:
-                view = _view(step, by_letter, target)
-        if isinstance(view, str):
+                view = _view(step, by_letter, target, views)
+        if step is None or isinstance(view, str):
+            if step is not None:
+                steps.append({**step, "outcome": view})
             invalid += 1
             store.add(invalid_steps=1)
             if invalid > MAX_INVALID:
@@ -722,7 +921,18 @@ def work_record(
             "street_view_images",
             partial(street_view.get_image, camera, heading, pitch, fov),
         )
-        views.append({"panorama": letter, "heading": heading, "pitch": pitch, "fov": fov})
+        views.append(
+            {
+                "panorama": letter,
+                "heading": heading,
+                "pitch": pitch,
+                "fov": fov,
+                "aim": step["aim"],
+                "from_view": int(step["view"]) if step["aim"] == "view_point" else 0,
+                "shown": image is not None,  # False too if the gateway then refuses it
+            }
+        )
+        steps.append({**step, "outcome": f"view {len(views)}"})
         store.add(views_taken=1)
         caption = (
             f"View {len(views)} of at most {max_views}: panorama {letter}, heading {heading}, "
@@ -735,9 +945,13 @@ def work_record(
         if image is None:
             messages.append(_user(caption + " There is no image for this view."))
         else:
-            messages.append(_user(caption, reader.image_part(image)))
+            hint = (
+                " To look closer at something in this picture, use aim view_point with view "
+                f"{len(views)}."
+            )
+            messages.append(_user(caption + hint, reader.image_part(image)))
             shown_view = caption
-    return _unanswered("no valid answer within the limits"), views
+    return {**final, "panoramas": _offered(target, cameras), "steps": steps}, views
 
 
 # -- a run -----------------------------------------------------------------------------
@@ -763,6 +977,7 @@ def write_answers(path: Path, targets: Sequence[Target], answers: dict[str, dict
                 answer["decided_by"],
                 answer["pin_misplaced"],
                 answer["note"],
+                answer.get("evidence", ""),
             ]
         )
         link = sheet.cell(row=sheet.max_row, column=2)
@@ -805,11 +1020,22 @@ def run_summary(
         for a in answers.values()
     )
     sure = Counter(a["sure"] for a in answers.values() if a["sure"])
+    # Case files of earlier runs lack the evidence of a number and the aim of a view.
+    evidence = Counter(
+        a.get("evidence") or "not_recorded"
+        for a in answers.values()
+        if a.get("number") not in (None, "?", "none")
+    )
+    views = [view for a in answers.values() for view in a.get("views", [])]
+    aims = Counter(view.get("aim") or "not_recorded" for view in views)
     return {
         "records": len(targets),
         "records_done": len(answers),
         "answers": dict(sorted(kinds.items())),
         "numbers_by_how_sure": dict(sorted(sure.items())),
+        "numbers_by_evidence": dict(sorted(evidence.items())),
+        "views_by_aim": dict(sorted(aims.items())),
+        "close_views": sum(view.get("fov", FOV_RANGE[1]) <= CLOSE_FOV for view in views),
         "paid_requests": dict(sorted(store.ledger.items())),
         "street_view_cost_eur": round(store.ledger["street_view_images"] * IMAGE_COST_EUR, 4),
     }
@@ -998,6 +1224,10 @@ def _run(args, targets: Sequence[Target], folder: Path) -> tuple[dict[str, objec
             "reasoning_effort": args.reasoning_effort,
             "max_views": args.max_views,
             "instruction_sha256": hashlib.sha256(INSTRUCTION.encode()).hexdigest(),
+            "pushback_sha256": hashlib.sha256(PUSHBACK.encode()).hexdigest(),
+            "close_fov": CLOSE_FOV,
+            "min_close_views": MIN_CLOSE_VIEWS,
+            "register_agree_m": REGISTER_AGREE_M,
             "register_points": address_points is not None,
             "geocode": args.geocode,
             "maps": [f"{kind}|{zoom}" for kind, zoom in MAPS] + [AERIAL_LAYER],

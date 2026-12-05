@@ -102,6 +102,34 @@ class BlindTestTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("not overwritten", errors)
 
+    def ids(self, path):
+        return {row["ID"] for row in load().read_sheet(path)}
+
+    def test_a_second_sheet_shares_no_row_with_the_first(self):
+        self.make_sheet("--rows", "6")
+        first = self.root / "first.xlsx"
+        self.sheet.rename(first)
+
+        counts = self.make_sheet("--rows", "6", "--exclude", first)
+
+        self.assertEqual(len(self.ids(self.sheet)), 6)
+        self.assertFalse(self.ids(first) & self.ids(self.sheet))
+        self.assertEqual(counts["rows_excluded"], 6)
+        self.assertEqual(counts["of_them_already_captured"], 0)
+
+    def test_several_earlier_sheets_can_be_excluded(self):
+        earlier = []
+        for name in ("first.xlsx", "second.xlsx"):
+            self.make_sheet("--rows", "4", *earlier)
+            self.sheet.rename(self.root / name)
+            earlier += ["--exclude", self.root / name]
+
+        counts = self.make_sheet("--rows", "6", *earlier)
+
+        self.assertEqual((counts["rows_excluded"], counts["rows_in_sheet"]), (8, 4))
+        for name in ("first.xlsx", "second.xlsx"):
+            self.assertFalse(self.ids(self.root / name) & self.ids(self.sheet))
+
     def test_scores_counts_by_confidence_reason_and_pin(self):
         self.make_sheet()
         pin, neighbours = "pin on the building", "numbers of the neighbours"
@@ -143,6 +171,36 @@ class BlindTestTests(unittest.TestCase):
             result["rule"],
             {"differing_share": 0.286, "band": "the_pin_does_not_identify_the_door"},
         )
+        self.assertNotIn("by_evidence", result)
+
+    def test_score_counts_by_evidence_when_the_sheet_has_it(self):
+        self.make_sheet()
+        self.fill(
+            {
+                "c0004": (self.label("c0004"), "sure", "", ""),
+                "c0005": ("4999", "sure", "", ""),
+                "c0006": (self.label("c0006"), "guess", "", ""),
+            }
+        )
+        evidence = {"c0004": "read", "c0005": "read", "c0006": "label"}
+        workbook = load_workbook(self.sheet)
+        rows = workbook["rows"]
+        rows.cell(row=1, column=8, value="EVIDENCE")
+        for number in range(2, rows.max_row + 1):
+            rows.cell(
+                row=number, column=8, value=evidence.get(rows.cell(row=number, column=1).value)
+            )
+        workbook.save(self.sheet)
+
+        code, output, errors = self.run_main("score", self.workbook, self.sheet)
+
+        self.assertEqual(code, 0, errors)
+        result = json.loads(output)
+        self.assertEqual(
+            result["by_evidence"]["read"],
+            {"numbers_given": 2, "agree": 1, "differ_in_suffix_only": 0, "differ": 1},
+        )
+        self.assertEqual(result["by_evidence"]["label"]["agree"], 1)
 
     def test_cross_puts_person_and_model_side_by_side(self):
         self.make_sheet()

@@ -528,3 +528,46 @@ cd /d C:\dnd\repo && %USERPROFILE%\py311\python.exe scripts\blind_test.py score 
 
 The output folders hold coordinates, imagery and numbers read from the street. They
 stay outside the repository and are deleted once H3 is decided.
+
+## Implementation notes
+
+2026-12-05. WP1 to WP7 are built. No paid or live call was made.
+
+| Package | What was built |
+|---|---|
+| WP1 | `direction_of_point` and the aim `view_point` (`view`, `view_x`, `view_y`); pitch range -45 to 45; each view records `aim` and `from_view`; each view image's caption says how to point at it. |
+| WP2 | `INSTRUCTION` replaced by the text above, compared with it word for word. |
+| WP3 | `_weigh` sets `evidence` and `sure`; answers keep `model_sure`; `answers.xlsx` has `EVIDENCE` as column 8; `score` adds `by_evidence` when the sheet has it. |
+| WP4 | One push per record (`PUSHBACK`, `CLOSE_FOV`, `MIN_CLOSE_VIEWS`), counted as `pushbacks` in the ledger; `MAX_EXTRA_TURNS` is 6. |
+| WP5 | Case files keep `panoramas` and `steps`; the run summary adds `numbers_by_evidence`, `views_by_aim` and `close_views`, counting what an earlier run did not record as `not_recorded`. |
+| WP6 | `sheet --exclude`, repeatable. |
+| WP7 | README and this section. |
+
+Tests: 572 in the whole suite, all passing (547 before). 16 are the ones listed above.
+5 are extra: no push without views left; a failed step and a push are kept in `steps`;
+declined and out-of-turns records keep their steps; the summary reads case files of an
+earlier run; `--exclude` given twice. 4 belong to the changes after review. Every command
+under "Done when" passes.
+
+### Departures from the plan
+
+- WP6: `rows_excluded` is printed only when `--exclude` is given. Printing it always
+  would break `test_sheet_has_pins_and_no_numbers`, which compares the whole counts
+  dictionary and is not listed as a test to change.
+- WP3: in `by_evidence`, a cell that holds none of the six evidence values counts as
+  `not_stated`, so `score` never prints what a cell holds.
+- WP1: the new caption sentence goes only with a view image. The captions that say there
+  is no image, or that it could not be shown, do not get it.
+
+### Changes after review
+
+Three gaps in this plan, fixed on the user's go before any run:
+
+- Only a view whose picture reached the model counts. Each view records `shown`, false
+  when there was no image or the gateway refused it. This adds a condition to the first
+  row of the table in WP3 (`read_in_view` must name a shown view) and to the close views
+  that stop a push in WP4. `views_by_aim` and `close_views` in the run summary still
+  count every view taken.
+- `settings.json` also holds the push text's hash, `CLOSE_FOV`, `MIN_CLOSE_VIEWS` and
+  `REGISTER_AGREE_M`, so an output folder refuses a run with revised values.
+- The reply to a view step with an unusable aim also names `view_point`.

@@ -13,7 +13,12 @@ from openpyxl import Workbook, load_workbook
 from PIL import Image
 
 from door_number_detector.core import street_agent as agent
-from door_number_detector.core.google_street_view import CameraPosition, StreetViewFetcher
+from door_number_detector.core.address_points import AddressPoint
+from door_number_detector.core.google_street_view import (
+    CameraPosition,
+    NoImageryAvailable,
+    StreetViewFetcher,
+)
 from door_number_detector.core.vlm_reader import GatewayReader
 
 LATITUDE, LONGITUDE = 41.0, -8.0
@@ -35,10 +40,16 @@ def step(action="view", **fields):
         "aim": "pin",
         "map_x": 0,
         "map_y": 0,
+        "view": 0,
+        "view_x": 0,
+        "view_y": 0,
         "heading": 0,
         "pitch": 0,
         "fov": 40,
         "number": "",
+        "read_in_view": 0,
+        "map_label": "none",
+        "neighbours_read": "none",
         "sure": "none",
         "decided_by": "none",
         "pin_misplaced": "none",
@@ -46,10 +57,13 @@ def step(action="view", **fields):
     return {**base, **fields}
 
 
-def answer(number, sure="sure"):
+def answer(number, sure="sure", read_in_view=1, map_label="no", neighbours_read="no"):
     return step(
         "answer",
         number=number,
+        read_in_view=read_in_view,
+        map_label=map_label,
+        neighbours_read=neighbours_read,
         sure=sure,
         decided_by="pin on the building",
         pin_misplaced="no",
@@ -104,6 +118,20 @@ def _copy(value):
     return json.loads(json.dumps(value))
 
 
+class Register:
+    """A stand-in for `AddressPoints` holding the given synthetic points."""
+
+    def __init__(self, *points):
+        self.points = list(points)
+
+    def near(self, latitude, longitude, radius_m):
+        return self.points
+
+
+def register_point(number, distance_m):
+    return AddressPoint((number,), distance_m, LATITUDE, LONGITUDE, "Rua Sintetica", "4800-000")
+
+
 class StreetView:
     """Two panoramas on an east-west road 8 m south of the pin."""
 
@@ -122,6 +150,25 @@ class StreetView:
     def get_image(self, camera, heading, pitch, fov):
         self.images.append((camera.pano_id, heading, pitch, fov))
         return Image.new("RGB", (64, 64), (10, 20, 30))
+
+
+class NoImages(StreetView):
+    """Panoramas whose pictures never arrive."""
+
+    def get_image(self, camera, heading, pitch, fov):
+        super().get_image(camera, heading, pitch, fov)
+        return None
+
+
+class FirstImageMissing(StreetView):
+    def get_image(self, camera, heading, pitch, fov):
+        image = super().get_image(camera, heading, pitch, fov)
+        return None if len(self.images) == 1 else image
+
+
+class NoStreetView(StreetView):
+    def resolve_camera(self, latitude, longitude):
+        raise NoImageryAvailable("synthetic")
 
 
 class Maps:
@@ -159,11 +206,11 @@ class StreetAgentTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def work(self, gateway, street_view=None, aerial=None, **options):
+    def work(self, gateway, street_view=None, aerial=None, folder="out", **options):
         self.street_view = street_view or StreetView()
         self.maps = Maps()
         self.aerial = aerial or Aerial()
-        self.store = agent.Store(self.root / "out")
+        self.store = agent.Store(self.root / folder)
         return agent.work_record(
             self.target,
             reader=reader(gateway),
@@ -224,7 +271,7 @@ class StreetAgentTests(unittest.TestCase):
 
         self.assertEqual((result["number"], result["sure"]), ("4807", "sure"))
         self.assertEqual(len(views), 2)
-        self.assertEqual((views[1]["panorama"], views[1]["fov"], views[1]["pitch"]), ("B", 15, 30))
+        self.assertEqual((views[1]["panorama"], views[1]["fov"], views[1]["pitch"]), ("B", 15, 45))
         self.assertEqual(self.maps.maps, [("road", 20)])
         self.assertEqual(self.aerial.photos, [19, 20])
         self.assertEqual(len(self.street_view.images), 2)
@@ -246,6 +293,235 @@ class StreetAgentTests(unittest.TestCase):
         for coordinate in ("41.0", "40.9", "-8.0", "-7.9"):
             self.assertNotIn(coordinate, texts)
 
+    def test_a_point_in_a_view_gives_its_direction(self):
+        for view, expected, delta in (
+            ((278, 5, 60, 500, 500), (278.0, 5.0), 0.01),
+            ((278, 0, 60, 1000, 500), (308.0, 0.0), 0.01),
+            ((350, 0, 60, 1000, 500), (20.0, 0.0), 0.01),
+            ((90, 0, 60, 500, 0), (90.0, 30.0), 0.01),
+            ((90, 5, 60, 500, 1000), (90.0, -25.0), 0.01),
+            ((344, 5, 60, 270, 590), (329.2, -0.9), 0.05),
+        ):
+            with self.subTest(view=view):
+                heading, pitch = agent.direction_of_point(*view)
+
+                self.assertAlmostEqual(heading, expected[0], delta=delta)
+                self.assertAlmostEqual(pitch, expected[1], delta=delta)
+
+    def test_the_model_zooms_on_a_point_of_an_earlier_view(self):
+        gateway = Gateway(
+            step(panorama="B", aim="heading", heading=100, pitch=0, fov=60),
+            step(aim="view_point", view=1, view_x=1000, view_y=500, fov=20, panorama="A"),
+            answer("4807"),
+        )
+
+        _, views = self.work(gateway)
+
+        first, second = self.street_view.images
+        self.assertEqual(second, (first[0], 130, 0, 20))  # panorama B again, not A
+        self.assertEqual((views[0]["aim"], views[0]["from_view"]), ("heading", 0))
+        self.assertEqual(views[1]["panorama"], "B")
+        self.assertEqual((views[1]["aim"], views[1]["from_view"]), ("view_point", 1))
+        self.assertIn("use aim view_point with view 2.", gateway.texts())
+
+    def test_a_point_in_a_view_that_does_not_exist_fetches_nothing(self):
+        for name, point, message in (
+            ("view", {"view": 3, "view_x": 500}, "There is no view with that number."),
+            ("point", {"view": 1, "view_x": 1200}, "Give view_x and view_y from 0 to 1000."),
+        ):
+            with self.subTest(name):
+                gateway = Gateway(
+                    step(), step(aim="view_point", view_y=500, **point), answer("4807")
+                )
+
+                _, views = self.work(gateway, folder=name)
+
+                self.assertEqual(self.store.ledger["invalid_steps"], 1)
+                self.assertEqual(len(views), 1)
+                self.assertEqual(len(self.street_view.images), 1)
+                self.assertIn(message, gateway.texts())
+
+    def test_the_instruction_names_every_field_of_a_step(self):
+        for name in agent.STEP_SCHEMA["properties"]:
+            with self.subTest(name):
+                self.assertIn(name, agent.INSTRUCTION)
+
+    def test_a_number_nobody_read_is_a_guess(self):
+        result, views = self.work(Gateway(step(), answer("4807", read_in_view=0)))
+
+        self.assertEqual(len(views), 1)
+        self.assertEqual(result["sure"], "guess")
+        self.assertEqual(result["evidence"], "nothing")
+        self.assertEqual(result["model_sure"], "sure")
+
+    def test_a_read_number_keeps_the_models_certainty(self):
+        for sure in ("sure", "fairly"):
+            with self.subTest(sure):
+                result, _ = self.work(Gateway(step(), answer("4807", sure)), folder=sure)
+
+                self.assertEqual((result["evidence"], result["sure"]), ("read", sure))
+
+    def test_a_view_number_that_does_not_exist_is_not_a_read(self):
+        result, views = self.work(Gateway(step(), answer("4807", read_in_view=5)))
+
+        self.assertEqual(len(views), 1)
+        self.assertEqual((result["evidence"], result["sure"]), ("nothing", "guess"))
+
+    def test_a_view_without_a_picture_is_not_a_read(self):
+        for cited, expected in ((1, ("nothing", "guess")), (2, ("read", "sure"))):
+            with self.subTest(cited=cited):
+                gateway = Gateway(
+                    step(), step(aim="heading", heading=10), answer("4807", read_in_view=cited)
+                )
+
+                result, views = self.work(gateway, FirstImageMissing(), folder=f"cited-{cited}")
+
+                self.assertEqual([view["shown"] for view in views], [False, True])
+                self.assertEqual((result["evidence"], result["sure"]), expected)
+
+    def test_a_close_view_without_a_picture_is_not_a_close_look(self):
+        gateway = Gateway(
+            step(fov=20),
+            step(aim="heading", heading=10, fov=20),
+            step(aim="heading", heading=20, fov=20),
+            answer("none"),
+        )
+
+        _, views = self.work(gateway, NoImages())
+
+        self.assertEqual(len(views), 3)
+        self.assertEqual(self.store.ledger["pushbacks"], 1)
+        self.assertEqual(len(gateway.requests), 5)
+
+    def test_an_unusable_aim_is_answered_with_every_aim(self):
+        result, _ = self.work(Gateway(step(aim="none"), answer("none")))
+
+        reply = result["steps"][0]["outcome"]
+        for aim in ("pin", "view_point", "map_point", "heading"):
+            with self.subTest(aim):
+                self.assertIn(aim, reply)
+
+    def test_a_map_label_counts_only_with_a_second_source(self):
+        near, far = register_point("4807", 10.0), register_point("4807", 20.0)
+        for name, register, said, expected in (
+            ("register", Register(near), {"map_label": "yes"}, ("fairly", "label_confirmed")),
+            ("far", Register(far), {"map_label": "yes"}, ("guess", "label")),
+            (
+                "neighbours",
+                Register(),
+                {"map_label": "yes", "neighbours_read": "yes"},
+                ("fairly", "label_confirmed"),
+            ),
+            ("no-label", Register(near), {}, ("guess", "register")),
+        ):
+            with self.subTest(name):
+                gateway = Gateway(answer("4807", read_in_view=0, **said))
+
+                result, _ = self.work(gateway, folder=name, address_points=register)
+
+                self.assertEqual((result["sure"], result["evidence"]), expected)
+
+    def test_the_record_keeps_every_step_and_the_panoramas(self):
+        gateway = Gateway(step(reasoning="a synthetic first look"), answer("4807"))
+
+        result, _ = self.work(gateway)
+
+        self.assertEqual([kept["outcome"] for kept in result["steps"]], ["view 1", "answer"])
+        self.assertEqual(result["steps"][0]["reasoning"], "a synthetic first look")
+        self.assertEqual(set(result["steps"][0]), {*agent.STEP_SCHEMA["properties"], "outcome"})
+        self.assertEqual([kept["letter"] for kept in result["panoramas"]], ["A", "B"])
+        for kept in result["panoramas"]:
+            self.assertEqual(set(kept), {"letter", "distance_m", "heading_to_pin", "date"})
+            self.assertEqual((kept["distance_m"], kept["date"]), (10, "2024-05"))
+
+    def test_the_record_keeps_a_failed_step_and_a_push(self):
+        result, _ = self.work(Gateway(step(panorama="Z"), answer("none")))
+
+        self.assertEqual(
+            [kept["outcome"] for kept in result["steps"]],
+            ["There is no panorama with that letter.", "pushback", "answer"],
+        )
+
+    def test_a_record_without_an_answer_keeps_its_steps(self):
+        class Declining(Gateway):
+            def post(self, url, json=None, **kwargs):
+                if not self.requests:
+                    return super().post(url, json=json, **kwargs)
+                return Response({"choices": [{"message": {"refusal": "synthetic"}}], "usage": {}})
+
+        no_views_left = "No views are left. Reply with action answer."
+        for name, gateway, outcomes in (
+            ("declined", Declining(step()), ["view 1"]),
+            ("out-of-turns", Gateway(step()), ["view 1", *[no_views_left] * 4]),
+        ):
+            with self.subTest(name):
+                result, _ = self.work(gateway, folder=name, max_views=1)
+
+                self.assertEqual((result["number"], result["evidence"]), ("?", ""))
+                self.assertEqual(result["model_sure"], "")
+                self.assertEqual([kept["outcome"] for kept in result["steps"]], outcomes)
+                self.assertEqual(len(result["panoramas"]), 2)
+
+    def test_the_summary_reads_case_files_of_earlier_runs(self):
+        held = {"number": "4801", "sure": "sure", "views": [{"fov": 20}, {"fov": 60}]}
+
+        summary = agent.run_summary([self.target], {"c0001": held}, agent.Store(self.root / "out"))
+
+        self.assertEqual(summary["numbers_by_evidence"], {"not_recorded": 1})
+        self.assertEqual(summary["views_by_aim"], {"not_recorded": 2})
+        self.assertEqual(summary["close_views"], 1)
+
+    def test_an_early_none_is_pushed_back_once(self):
+        gateway = Gateway(answer("none"))
+
+        result, _ = self.work(gateway)
+
+        self.assertEqual(result["number"], "none")
+        self.assertEqual(len(gateway.requests), 2)
+        self.assertEqual(self.store.ledger["pushbacks"], 1)
+        self.assertNotIn("invalid_steps", self.store.ledger)
+        self.assertIn("Before you answer", gateway.texts())
+        self.assertIn(f"and {agent.MAX_VIEWS} views are left", gateway.texts())
+
+    def test_a_read_number_is_not_pushed_back(self):
+        gateway = Gateway(step(), answer("4807"))
+
+        self.work(gateway)
+
+        self.assertEqual(len(gateway.requests), 2)
+        self.assertNotIn("pushbacks", self.store.ledger)
+
+    def test_three_close_views_are_enough_to_give_up(self):
+        gateway = Gateway(
+            step(fov=20),
+            step(aim="heading", heading=10, fov=20),
+            step(aim="heading", heading=20, fov=20),
+            answer("none"),
+        )
+
+        _, views = self.work(gateway)
+
+        self.assertEqual(len(views), 3)
+        self.assertEqual(len(gateway.requests), 4)
+        self.assertNotIn("pushbacks", self.store.ledger)
+
+    def test_without_views_left_nothing_is_pushed_back(self):
+        gateway = Gateway(step(), answer("none"))
+
+        self.work(gateway, max_views=1)
+
+        self.assertEqual(len(gateway.requests), 2)
+        self.assertNotIn("pushbacks", self.store.ledger)
+
+    def test_without_panoramas_nothing_is_pushed_back(self):
+        gateway = Gateway(answer("?"))
+
+        result, _ = self.work(gateway, NoStreetView())
+
+        self.assertEqual(result["number"], "?")
+        self.assertEqual(len(gateway.requests), 1)
+        self.assertNotIn("pushbacks", self.store.ledger)
+
     def test_an_image_the_gateway_refuses_is_dropped_and_the_record_goes_on(self):
         class Refusing(Gateway):
             def post(self, url, json=None, **kwargs):
@@ -256,9 +532,11 @@ class StreetAgentTests(unittest.TestCase):
 
         gateway = Refusing(step(), answer("4807"))
 
-        result, _ = self.work(gateway)
+        result, views = self.work(gateway)
 
         self.assertEqual(result["number"], "4807")
+        self.assertFalse(views[0]["shown"])
+        self.assertEqual((result["evidence"], result["sure"]), ("nothing", "guess"))
         self.assertEqual(self.store.ledger["images_refused_by_gateway"], 1)
         self.assertIn("could not be shown", gateway.texts())
 
@@ -368,12 +646,18 @@ class StreetAgentTests(unittest.TestCase):
             )
 
     def test_a_run_writes_a_sheet_the_blind_test_scorer_reads(self):
-        code, output, errors = self.confirmed_run(Gateway(answer("4801"), answer("=1+1", "fairly")))
+        code, output, errors = self.confirmed_run(
+            Gateway(step(), answer("4801"), step(), answer("=1+1", "fairly"))
+        )
 
         self.assertEqual(code, 0, errors)
         self.assertNotIn("4801", output)
+        self.assertNotIn("=1+1", output)
         summary = json.loads(output[output.index("{") :])
         self.assertEqual(summary["records_done"], 2)
+        self.assertEqual(summary["numbers_by_evidence"], {"read": 2})
+        self.assertEqual(summary["views_by_aim"], {"pin": 2})
+        self.assertEqual(summary["close_views"], 0)
         sheet = load_workbook(self.root / "out" / "answers.xlsx")["rows"]
         self.assertEqual(sheet["C3"].data_type, "s")  # never a formula
         scorer = blind_test()
@@ -384,6 +668,15 @@ class StreetAgentTests(unittest.TestCase):
         self.assertEqual(score["confident_answers"]["agree"], 1)
         self.assertEqual(score["h2_bar"]["answered_share"], 0.5)
 
+    def test_the_sheet_carries_the_evidence(self):
+        code, _, errors = self.confirmed_run(
+            Gateway(step(), answer("4801"), step(), answer("4803"))
+        )
+
+        self.assertEqual(code, 0, errors)
+        sheet = load_workbook(self.root / "out" / "answers.xlsx")["rows"]
+        self.assertEqual([sheet["H1"].value, sheet["H2"].value], ["EVIDENCE", "read"])
+
     def test_a_folder_does_not_mix_settings(self):
         self.confirmed_run(Gateway(answer("4801")))
 
@@ -391,6 +684,23 @@ class StreetAgentTests(unittest.TestCase):
 
         self.assertEqual(code, 2)
         self.assertIn("other settings", errors)
+
+    def test_a_folder_does_not_mix_the_rules_of_the_loop(self):
+        self.confirmed_run(Gateway(answer("4801")))
+        code, _, errors = self.confirmed_run(Gateway(answer("4801")))
+        self.assertEqual(code, 0, errors)
+
+        for name, value in (
+            ("CLOSE_FOV", 20),
+            ("MIN_CLOSE_VIEWS", 2),
+            ("REGISTER_AGREE_M", 10.0),
+            ("PUSHBACK", "Look again; {left} views are left."),
+        ):
+            with self.subTest(name), mock.patch.object(agent, name, value):
+                code, _, errors = self.confirmed_run(Gateway(answer("4801")))
+
+                self.assertEqual(code, 2)
+                self.assertIn("other settings", errors)
 
     def test_the_h2_bar_needs_both_shares(self):
         bar = blind_test().h2_bar

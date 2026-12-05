@@ -7,6 +7,8 @@ pin, never the registry number. `score` compares the filled sheet with the regis
 On 402:
     %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py sheet C:\\dnd\\eval\\n3\\dev.xlsx
         --output C:\\dnd\\eval\\blind-sheet.xlsx
+    %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py sheet C:\\dnd\\eval\\n3\\dev.xlsx
+        --output C:\\dnd\\eval\\blind-sheet-2.xlsx --exclude C:\\dnd\\eval\\blind-sheet.xlsx
     %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py score C:\\dnd\\eval\\n3\\dev.xlsx
         C:\\dnd\\eval\\blind-sheet.xlsx
     %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py cross C:\\dnd\\eval\\n3\\dev.xlsx
@@ -48,6 +50,8 @@ SURE = ("sure", "fairly", "guess")
 CONFIDENT = ("sure", "fairly")
 DECIDED_BY = ("pin on the building", "numbers of the neighbours", "other")
 PIN_MISPLACED = ("no", "yes")
+# The EVIDENCE column of the model's answers (`core.street_agent`); a person's sheet has none.
+EVIDENCE = ("read", "label_confirmed", "label", "register", "neighbours", "nothing")
 NO_NUMBER = {"NONE", "SN", "S/N"}
 CANNOT_TELL = {"?"}
 # Fixed before the run: the share of confident answers that differ from the registry.
@@ -90,11 +94,20 @@ def _checked_by_hand(row: dict[str, object]) -> bool:
     return not pd.isna(value) and bool(str(value).strip())
 
 
-def choose(dataframe: pd.DataFrame, *, rows: int, captured_rows: int, seed: int):
+def choose(
+    dataframe: pd.DataFrame,
+    *,
+    rows: int,
+    captured_rows: int,
+    seed: int,
+    exclude: frozenset[str] = frozenset(),
+):
     """Rows nobody checked by hand that have one registry number: the captured ones
-    first, then a random draw from the rest, in shuffled order."""
+    first, then a random draw from the rest, in shuffled order. `exclude` holds the case
+    ids of earlier sheets, whose rows are not eligible."""
     cases = _cases(dataframe)
-    eligible = [row for row in cases if not _checked_by_hand(row) and _label(row) is not None]
+    unchecked = [row for row in cases if not _checked_by_hand(row) and _label(row) is not None]
+    eligible = [row for row in unchecked if str(row["case"]) not in exclude]
     captured = [row for row in eligible if int(str(row["case"])[1:]) <= captured_rows][:rows]
     rest = [row for row in eligible if int(str(row["case"])[1:]) > captured_rows]
     chance = random.Random(seed)
@@ -106,6 +119,8 @@ def choose(dataframe: pd.DataFrame, *, rows: int, captured_rows: int, seed: int)
         "rows_in_sheet": len(chosen),
         "of_them_already_captured": len(captured),
     }
+    if exclude:
+        counts["rows_excluded"] = len(unchecked) - len(eligible)
     return chosen, counts
 
 
@@ -236,6 +251,7 @@ def score(dataframe: pd.DataFrame, filled: list[dict[str, str]]) -> dict[str, ob
     by_sure: dict[str, list[str]] = {}
     by_reason: dict[str, list[str]] = {}
     by_pin: dict[str, list[str]] = {}
+    by_evidence: dict[str, list[str]] = {}
     for row in filled:
         kind, number = _answer(row.get("NUMBER", ""))
         kinds[kind] += 1
@@ -247,6 +263,7 @@ def score(dataframe: pd.DataFrame, filled: list[dict[str, str]]) -> dict[str, ob
         by_sure.setdefault(_choice(row.get("SURE", ""), SURE), []).append(outcome)
         by_reason.setdefault(_choice(row.get("DECIDED_BY", ""), DECIDED_BY), []).append(outcome)
         by_pin.setdefault(_choice(row.get("PIN_MISPLACED", ""), PIN_MISPLACED), []).append(outcome)
+        by_evidence.setdefault(_choice(row.get("EVIDENCE", ""), EVIDENCE), []).append(outcome)
     everything = [outcome for outcomes in by_sure.values() for outcome in outcomes]
     confident = [outcome for name in CONFIDENT for outcome in by_sure.get(name, [])]
     result: dict[str, object] = {
@@ -262,6 +279,10 @@ def score(dataframe: pd.DataFrame, filled: list[dict[str, str]]) -> dict[str, ob
         "rule": band(len(confident), len(confident) - confident.count("agree")),
         "h2_bar": h2_bar(len(filled), len(confident), len(confident) - confident.count("agree")),
     }
+    if any(row.get("EVIDENCE") for row in filled):
+        result["by_evidence"] = {
+            name: _tally(outcomes) for name, outcomes in sorted(by_evidence.items())
+        }
     if unclear:
         result["ids_with_an_answer_that_is_not_one_number"] = unclear
     return result
@@ -343,6 +364,14 @@ def main(argv=None) -> int:
     sheet.add_argument("--rows", type=int, default=ROWS)
     sheet.add_argument("--captured-rows", type=int, default=CAPTURED_ROWS)
     sheet.add_argument("--seed", type=int, default=SEED)
+    sheet.add_argument(
+        "--exclude",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="SHEET",
+        help="an earlier sheet whose rows are left out; may be repeated",
+    )
     scoring = commands.add_parser("score", help="score a filled sheet")
     scoring.add_argument("workbook", type=Path, help="the same development workbook")
     scoring.add_argument("sheet", type=Path)
@@ -359,8 +388,13 @@ def main(argv=None) -> int:
     try:
         dataframe = read_excel_any(args.workbook)
         if args.command == "sheet":
+            used = frozenset(row["ID"] for path in args.exclude for row in read_sheet(path))
             chosen, result = choose(
-                dataframe, rows=args.rows, captured_rows=args.captured_rows, seed=args.seed
+                dataframe,
+                rows=args.rows,
+                captured_rows=args.captured_rows,
+                seed=args.seed,
+                exclude=used,
             )
             if not chosen:
                 parser.error("no eligible rows in the workbook")
