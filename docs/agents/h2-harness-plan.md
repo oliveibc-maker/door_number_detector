@@ -925,9 +925,17 @@ Still to do, in this order:
 - Bar, agreed with the user before any holdout row was touched: **at most 20% of counted
   answers wrong, with at least 25% of records answered.** Wrong is any difference from
   the registry number, the suffix included, as before.
-- Rows: every eligible row of `holdout.xlsx` (one registry number), up to 200, from a
-  blind sheet written on 402 with `sheet --rows 200 --captured-rows 0`.
+- Rows: `holdout.xlsx` has only 29 rows, about 10 counted answers, which cannot confirm
+  an error rate. Before any of them was run, the user chose (2026-12-06) to enlarge the
+  set with one more bounded extract on 402: `eval_extract --base-dev holdout.xlsx
+  --auto-streets --seed 4`, which puts the 29 rows and rows of 50 further streets in one
+  workbook of at most 200 rows (`n4\dev.xlsx`). The confirmation is every eligible row of
+  that workbook, from a blind sheet written with `sheet --rows 200 --captured-rows 0`.
+  Rows on a street of the 144-row workbook are left out.
+  Done on 402 (2026-12-06): 169 rows, all eligible (the 29 and 140 new ones), on 49
+  streets, none of them a street of the 144-row workbook. The bar's answered share is
+  43 of 169.
 - Code: the commit that adds `WEIGH_RULE = 2`. Model and settings as in run C.
-- Run once; scored once on 402 with `blind_test.py score` against `holdout.xlsx`. The
+- Run once; scored once on 402 with `blind_test.py score` against `n4\dev.xlsx`. The
   score's `h2_bar` shows the two shares; its `passes` field still applies the old bar and
   is not the verdict here.
