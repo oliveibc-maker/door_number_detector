@@ -813,3 +813,64 @@ better here. Run C decides, with commit `fc9539b` and `Core: Claude Sonnet 5.5` 
   `--address-db`, no `--geocode`, at most 25 views.
 - Run once; scored once on 402 with `blind_test.py score`. The bar is unchanged: at most
   25% of confident answers wrong, with at least 50% of records answered (39 of 77).
+
+## Run C (2026-12-05)
+
+The 77 fresh rows, run once with the settings fixed above; output folder `v2-full`.
+
+| Model's answer | Records |
+|---|---|
+| Confident number: `read` (12 `sure`, 11 `fairly`) | 23 |
+| Confident number: `label_confirmed` (`fairly`) | 9 |
+| Number given as a guess, not counted (7 `register`, 5 `label`, 3 `nothing`) | 15 |
+| `none` | 8 |
+| `?` | 22 |
+
+32 of 77 answered, 42%: **the answered share of the bar (50%, 39 records) is not met**,
+whatever the score on 402 says about the wrong share. Views per record: median 4, at
+most 17; 26 pushes. Spent: EUR 2.66 Street View (416 images), 77 road maps, 8.75 million
+gateway input tokens.
+
+These rows have less Street View than the first sheet's:
+
+| | Run C, 77 rows | Run B, 50 rows |
+|---|---|---|
+| No panorama within 45 m | 17 (22%) | 7 (14%) |
+| Nearest panorama more than 20 m from the pin | 12 | 6 |
+| Nearest panorama photographed before 2020 | 9 | 0 |
+| Answered, of the rows with a panorama within 20 m | 27 of 48 (56%) | 26 of 37 (70%) |
+
+Of the 17 rows without a panorama, 3 were answered (confirmed map labels), 6 were guesses
+and 8 were `?`.
+
+Scored once on 402 against the registry (2026-12-06):
+
+| | Given | Agree | Differ only in the suffix | Differ |
+|---|---|---|---|---|
+| All confident numbers | 32 | 23 | 3 | 6 |
+| `sure` (all `read`) | 12 | 10 | 0 | 2 |
+| `fairly`, `read` | 11 | 5 | 3 | 3 |
+| `fairly`, `label_confirmed` | 9 | 8 | 0 | 1 |
+| Guesses, not counted (one more was not a single number) | 14 | 7 | 2 | 5 |
+
+**28% wrong with 42% answered: H2 in its second version does not meet the bar** (at most
+25% wrong, at least 50% answered). It misses the wrong share by one answer and the
+answered share by 7 records.
+
+Runs B and C together, 127 rows, by kind of answer. Run B's rows were used up, and this
+split was looked at only after both runs, so it describes them and proves nothing yet.
+
+| Kind of confident answer | Given | Agree | Wrong | Share wrong |
+|---|---|---|---|---|
+| `sure`, read at the door | 22 | 20 | 2 | 9% |
+| `fairly`, confirmed map label | 21 | 17 | 4 | 19% |
+| `fairly`, read at the door | 18 | 8 | 10 (4 only the suffix) | 56% |
+| All | 61 | 45 | 16 | 26% |
+
+Without the `fairly` reads, both runs have 14% wrong (3 of 22 and 3 of 21), with 44% and
+27% of records answered.
+
+Cost of run C per record: 114 thousand gateway input tokens, 5.4 Street View images
+(EUR 0.035), one road map.
+
+The result goes to the user as step H3 of `human-method-plan.md`.

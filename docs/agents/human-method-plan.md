@@ -403,3 +403,13 @@ application, changing what counts as an answer, or closing the question. Cost at
 Count-only output, no coordinates or labels in logs, tests or commits; no paid command
 run by the agent; the holdout stays untouched; a rule fixed before a run is not changed
 after it.
+
+## H2, second version (2026-12-05 and 06)
+
+Plan, runs and results are in `docs/agents/h2-harness-plan.md`. In short: the first
+version's zooms missed the doors because of a scale error in our code, and
+`Lite: GPT 6 Luna` misread digits that `Core: Claude Sonnet 5.5` reads. With both
+changed, the 50 rows of the blind sheet scored 24% wrong with 58% answered (they were
+used up by then). The scored run on 77 fresh rows gave **28% wrong with 42% answered: the
+bar is not met.** 22% of the fresh rows have no Street View panorama within 45 m.
+Answers the model marks `sure` were 20 right of 22 over both runs.
