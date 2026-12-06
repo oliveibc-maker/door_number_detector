@@ -68,6 +68,10 @@ MAP_SIZE = 640
 MAP_SCALE = 2
 ADDRESS_RADIUS_M = 40.0
 REGISTER_AGREE_M = 15.0  # a register point this near the pin is a second source
+# The rule of `_weigh`. 2, decided by the user on 2026-12-06 (step H3): a number read with
+# doubt no longer counts by itself. In runs B and C such answers were wrong more often than
+# right, while those read as sure were right 20 times in 22.
+WEIGH_RULE = 2
 DEFAULT_FOV = 60
 # View pictures are shown at this size, so that a pixel is one unit of the 0 to 1000 scale
 # of view_x and view_y: in run A the model gave pixels of a 640 pixel picture.
@@ -100,7 +104,16 @@ SHEET_COLUMNS = (
 SURE = ("sure", "fairly", "guess")
 CONFIDENT = ("sure", "fairly")
 # What a number rests on, as `_weigh` decides it.
-EVIDENCE = ("read", "label_confirmed", "label", "register", "neighbours", "nothing")
+EVIDENCE = (
+    "read",
+    "read_confirmed",
+    "read_doubtful",
+    "label_confirmed",
+    "label",
+    "register",
+    "neighbours",
+    "nothing",
+)
 DECIDED_BY = ("pin on the building", "numbers of the neighbours", "other")
 AIMS = ("pin", "map_point", "view_point", "heading", "none")
 LETTERS = "ABCDEFGHIJKL"
@@ -694,16 +707,22 @@ def _register_agrees(number: str, points: Sequence[AddressPoint]) -> bool:
 def _weigh(
     step: dict, number: str, views: Sequence[dict], points: Sequence[AddressPoint]
 ) -> tuple[str, str]:
-    """(what a number rests on, how sure it is written). The model reports what it saw; a
-    number it did not read is confident only when two independent sources agree."""
+    """(what a number rests on, how sure it is written). The model reports what it saw. A
+    number counts as confident when the model read it and is sure, or when it did not
+    claim a reading and the road map prints the number and a second independent source
+    agrees. A number read with doubt never counts: with a label and a second source behind
+    it (`read_confirmed`) it was right 2 times in 7 in runs B and C."""
     cited = _view_number(step["read_in_view"], len(views))
-    if cited is not None and views[cited - 1]["shown"]:
-        # A number without a stated certainty counts as the weakest.
-        return "read", step["sure"] if step["sure"] in SURE else "guess"
+    read = cited is not None and views[cited - 1]["shown"]
+    if read and step["sure"] == "sure":
+        return "read", "sure"
     label = step["map_label"] == "yes"
     register = _register_agrees(number, points)
     neighbours = step["neighbours_read"] == "yes"
-    if label and (register or neighbours):
+    confirmed = label and (register or neighbours)
+    if read:
+        return ("read_confirmed" if confirmed else "read_doubtful"), "guess"
+    if confirmed:
         return "label_confirmed", "fairly"
     for evidence, held in (("label", label), ("register", register), ("neighbours", neighbours)):
         if held:
@@ -757,7 +776,7 @@ def _gave_up_early(
     close = sum(view["shown"] and view["fov"] <= CLOSE_FOV for view in views)
     return (
         bool(cameras)
-        and answer["evidence"] != "read"
+        and not answer["evidence"].startswith("read")
         and close < MIN_CLOSE_VIEWS
         and len(views) < max_views
     )
@@ -1238,6 +1257,7 @@ def _run(args, targets: Sequence[Target], folder: Path) -> tuple[dict[str, objec
             "close_fov": CLOSE_FOV,
             "min_close_views": MIN_CLOSE_VIEWS,
             "register_agree_m": REGISTER_AGREE_M,
+            "weigh_rule": WEIGH_RULE,
             "register_points": address_points is not None,
             "geocode": args.geocode,
             "maps": [f"{kind}|{zoom}" for kind, zoom in MAPS] + [AERIAL_LAYER],

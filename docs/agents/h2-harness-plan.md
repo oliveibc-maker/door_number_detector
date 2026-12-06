@@ -874,3 +874,60 @@ Cost of run C per record: 114 thousand gateway input tokens, 5.4 Street View ima
 (EUR 0.035), one road map.
 
 The result goes to the user as step H3 of `human-method-plan.md`.
+
+## Step H3: the user's decision and what follows (2026-12-06)
+
+The user chose to change what counts as an answer: a number only when the model read it
+and is sure, or when a map label is confirmed by a second source; no number otherwise.
+
+In `core.street_agent` this is `WEIGH_RULE = 2`, which changes `_weigh` and nothing the
+model sees (the instruction is the one of run C):
+
+| What the model reports | `evidence` | `sure` written |
+|---|---|---|
+| Read in a shown view, and it says `sure` | `read` | `sure` |
+| Read with doubt; the road map prints the number and the register or the neighbours agree | `read_confirmed` | `guess` (first written as `fairly`; see below) |
+| Read with doubt, nothing more | `read_doubtful` | `guess` |
+| Not read | as in WP3 | as in WP3 |
+
+The stored answers of runs B and C, weighed again with this rule (no request made):
+
+| | Run B, 50 rows | Run C, 77 rows |
+|---|---|---|
+| `read`, sure | 10 | 12 |
+| `label_confirmed` | 12 | 9 |
+| `read_confirmed` | 3 | 4 |
+| Counted | 25 (50%) | 25 (32%) |
+| `read_doubtful`, no longer counted | 4 | 7 |
+
+Scored again on 402 (2026-12-06): of the 7 `read_confirmed` answers 2 agree with the
+registry, against 6 of the 11 `read_doubtful` ones. As set down before the score, they
+are taken out of the counted answers: a number read with doubt never counts. With that:
+
+| Counted answers | Run B, 50 rows | Run C, 77 rows |
+|---|---|---|
+| `read`, sure | 10, all agree | 12, 10 agree |
+| `label_confirmed` | 12, 9 agree | 9, 8 agree |
+| All | 22, 3 wrong (14%), 44% answered | 21, 3 wrong (14%), 27% answered |
+
+None of the 6 wrong answers differs only in the suffix.
+
+Still to do, in this order:
+
+1. Done: `read_confirmed` does not count.
+2. Agree the bar of the confirmation with the user, before any holdout row is touched.
+3. Freeze code and settings in a commit; write a blind sheet from `holdout.xlsx` on 402
+   (`sheet`, which gives ids and map links only); run it once; score it once.
+4. Only then plan the work on the application.
+
+### The confirmation on the holdout: fixed before it runs (2026-12-06)
+
+- Bar, agreed with the user before any holdout row was touched: **at most 20% of counted
+  answers wrong, with at least 25% of records answered.** Wrong is any difference from
+  the registry number, the suffix included, as before.
+- Rows: every eligible row of `holdout.xlsx` (one registry number), up to 200, from a
+  blind sheet written on 402 with `sheet --rows 200 --captured-rows 0`.
+- Code: the commit that adds `WEIGH_RULE = 2`. Model and settings as in run C.
+- Run once; scored once on 402 with `blind_test.py score` against `holdout.xlsx`. The
+  score's `h2_bar` shows the two shares; its `passes` field still applies the old bar and
+  is not the verdict here.

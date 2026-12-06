@@ -384,12 +384,41 @@ class StreetAgentTests(unittest.TestCase):
         self.assertEqual(result["evidence"], "nothing")
         self.assertEqual(result["model_sure"], "sure")
 
-    def test_a_read_number_keeps_the_models_certainty(self):
-        for sure in ("sure", "fairly"):
-            with self.subTest(sure):
-                result, _ = self.work(Gateway(step(), answer("4807", sure)), folder=sure)
+    def test_a_number_read_with_doubt_does_not_count_by_itself(self):
+        for said, expected in (
+            ("sure", ("read", "sure")),
+            ("fairly", ("read_doubtful", "guess")),
+            ("guess", ("read_doubtful", "guess")),
+            ("none", ("read_doubtful", "guess")),
+        ):
+            with self.subTest(said):
+                gateway = Gateway(step(), answer("4807", said))
 
-                self.assertEqual((result["evidence"], result["sure"]), ("read", sure))
+                result, _ = self.work(gateway, folder=said)
+
+                self.assertEqual((result["evidence"], result["sure"]), expected)
+                self.assertEqual(result["model_sure"], said)
+                self.assertEqual(len(gateway.requests), 2)  # a read is not pushed back
+
+    def test_a_number_read_with_doubt_does_not_count_with_a_label_and_a_second_source(self):
+        near = register_point("4807", 10.0)
+        for name, register, said, expected in (
+            ("both", Register(near), {"map_label": "yes"}, ("read_confirmed", "guess")),
+            ("label-only", Register(), {"map_label": "yes"}, ("read_doubtful", "guess")),
+            ("register-only", Register(near), {}, ("read_doubtful", "guess")),
+            (
+                "neighbours",
+                Register(),
+                {"map_label": "yes", "neighbours_read": "yes"},
+                ("read_confirmed", "guess"),
+            ),
+        ):
+            with self.subTest(name):
+                gateway = Gateway(step(), answer("4807", "fairly", **said))
+
+                result, _ = self.work(gateway, folder=name, address_points=register)
+
+                self.assertEqual((result["evidence"], result["sure"]), expected)
 
     def test_a_view_number_that_does_not_exist_is_not_a_read(self):
         result, views = self.work(Gateway(step(), answer("4807", read_in_view=5)))
@@ -685,7 +714,7 @@ class StreetAgentTests(unittest.TestCase):
         self.assertNotIn("=1+1", output)
         summary = json.loads(output[output.index("{") :])
         self.assertEqual(summary["records_done"], 2)
-        self.assertEqual(summary["numbers_by_evidence"], {"read": 2})
+        self.assertEqual(summary["numbers_by_evidence"], {"read": 1, "read_doubtful": 1})
         self.assertEqual(summary["views_by_aim"], {"pin": 2})
         self.assertEqual(summary["close_views"], 0)
         sheet = load_workbook(self.root / "out" / "answers.xlsx")["rows"]
@@ -726,6 +755,7 @@ class StreetAgentTests(unittest.TestCase):
             ("REGISTER_AGREE_M", 10.0),
             ("PUSHBACK", "Look again; {left} views are left."),
             ("VIEW_SIDE", 800),
+            ("WEIGH_RULE", 1),
         ):
             with self.subTest(name), mock.patch.object(agent, name, value):
                 code, _, errors = self.confirmed_run(Gateway(answer("4801")))

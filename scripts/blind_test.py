@@ -51,7 +51,16 @@ CONFIDENT = ("sure", "fairly")
 DECIDED_BY = ("pin on the building", "numbers of the neighbours", "other")
 PIN_MISPLACED = ("no", "yes")
 # The EVIDENCE column of the model's answers (`core.street_agent`); a person's sheet has none.
-EVIDENCE = ("read", "label_confirmed", "label", "register", "neighbours", "nothing")
+EVIDENCE = (
+    "read",
+    "read_confirmed",
+    "read_doubtful",
+    "label_confirmed",
+    "label",
+    "register",
+    "neighbours",
+    "nothing",
+)
 NO_NUMBER = {"NONE", "SN", "S/N"}
 CANNOT_TELL = {"?"}
 # Fixed before the run: the share of confident answers that differ from the registry.

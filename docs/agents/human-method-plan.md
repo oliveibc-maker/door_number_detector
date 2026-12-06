@@ -389,6 +389,16 @@ Human and model results side by side decide between building the method into the
 application, changing what counts as an answer, or closing the question. Cost at scale
 (views per record times records) is worked out here, not before.
 
+### Decision (user, 2026-12-06)
+
+Change what counts as an answer. The application is to give a number only when the model
+read it and is sure, or when a map label is confirmed by a second source, and to leave
+every other record without a number. On runs B and C that kind of answer was wrong about
+1 time in 7, for about a third of the records. The rule is `WEIGH_RULE = 2` in
+`core.street_agent`. It was chosen after looking at those runs, so it is confirmed once
+on `holdout.xlsx`, with a bar agreed beforehand, before anything is built into the
+application. See `docs/agents/h2-harness-plan.md`, "Step H3".
+
 ## In parallel, free
 
 - **Where do the coordinates come from?** Geocoded from an address, taken by a
