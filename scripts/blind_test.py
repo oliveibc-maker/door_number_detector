@@ -4,6 +4,10 @@ alone? Step H1 of docs/agents/human-method-plan.md. Counts only.
 `sheet` writes a workbook to fill in by hand: a row id and a Google Maps link to each
 pin, never the registry number. `score` compares the filled sheet with the registry.
 `cross` puts the person's and the model's sheets side by side against the registry.
+`pilot-sheet` and `compare` are for records that have no registry number
+(docs/agents/application-plan.md, phase 1): `pilot-sheet` writes the sheet of the
+records the model gave a confident number for, without the number; `compare` sets the
+person's filled sheet against the model's answers. Neither side is the truth there.
 On 402:
     %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py sheet C:\\dnd\\eval\\n3\\dev.xlsx
         --output C:\\dnd\\eval\\blind-sheet.xlsx
@@ -13,6 +17,11 @@ On 402:
         C:\\dnd\\eval\\blind-sheet.xlsx
     %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py cross C:\\dnd\\eval\\n3\\dev.xlsx
         C:\\dnd\\eval\\blind-sheet.xlsx C:\\dnd\\eval\\h2-answers.xlsx
+    %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py pilot-sheet
+        C:\\dnd\\eval\\pilot\\dev.xlsx C:\\dnd\\eval\\h2-answers-pilot.xlsx
+        --output C:\\dnd\\eval\\pilot-sheet.xlsx
+    %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py compare
+        C:\\dnd\\eval\\pilot-sheet.xlsx C:\\dnd\\eval\\h2-answers-pilot.xlsx
 No network. Prints counts and row ids only: no numbers, coordinates or street ids.
 """
 
@@ -70,6 +79,9 @@ BUSINESS_DECIDES_SHARE = 0.25
 # is a confident number; anything but the registry number is wrong.
 BAR_WRONG_SHARE = 0.25
 BAR_ANSWERED_SHARE = 0.50
+# The pilot gate of docs/agents/application-plan.md, fixed before any pilot row is run.
+PILOT_ANSWERED_SHARE = 0.25
+PILOT_AGREEMENT_SHARE = 0.80
 INSTRUCTIONS = (
     "Open each MAP link and find the door number as you normally would.",
     "Do not look the record up anywhere else: the point is to work from the pin alone.",
@@ -321,6 +333,85 @@ def _confident(filled: list[dict[str, str]]) -> dict[str, str | None]:
     return numbers
 
 
+def choose_counted(
+    dataframe: pd.DataFrame, model: list[dict[str, str]], *, seed: int
+) -> tuple[list[dict[str, object]], dict[str, int]]:
+    """The records the model gave a confident number for, in shuffled order. Records
+    need no registry number; the sheet written from them never shows the model's."""
+    cases = {str(row["case"]): row for row in _cases(dataframe)}
+    confident = _confident(model)
+    unknown = [case for case in confident if case not in cases]
+    if unknown:
+        raise ValueError(f"{len(unknown)} answer ids are not rows of this workbook")
+    chosen = [cases[case] for case in sorted(confident) if confident[case] is not None]
+    random.Random(seed).shuffle(chosen)
+    return chosen, {"records_in_answers": len(confident), "counted_answers": len(chosen)}
+
+
+def compare(person: list[dict[str, str]], model: list[dict[str, str]]) -> dict[str, object]:
+    """The person's blind reading of the counted answers against the model's, for records
+    without a registry number. Agreement is not accuracy: the person is a noisy reference
+    (docs/agents/application-plan.md, decision D4)."""
+    model_rows = {row["ID"]: row for row in model}
+    if len(model_rows) != len(model):
+        raise ValueError("row ids repeat in the model's answers")
+    if len({row["ID"] for row in person}) != len(person):
+        raise ValueError("row ids repeat in the person's sheet")
+    unknown = [row["ID"] for row in person if row["ID"] not in model_rows]
+    if unknown:
+        raise ValueError(f"{len(unknown)} sheet ids are not rows of the model's answers")
+    counted = {case: number for case, number in _confident(model).items() if number is not None}
+    kinds: Counter[str] = Counter()
+    outcomes: list[str] = []
+    by_evidence: dict[str, list[str]] = {}
+    on_sheet = 0
+    for row in person:
+        case = row["ID"]
+        if case not in counted:
+            kinds["not_a_counted_answer"] += 1
+            continue
+        on_sheet += 1
+        kind, number = _answer(row.get("NUMBER", ""))
+        if kind == "number" and number is not None:
+            if _choice(row.get("SURE", ""), SURE) not in CONFIDENT:
+                kinds["guess"] += 1
+                continue
+            outcome = _compare(counted[case], number)
+            outcomes.append(outcome)
+            evidence = _choice(model_rows[case].get("EVIDENCE", ""), EVIDENCE)
+            by_evidence.setdefault(evidence, []).append(outcome)
+        else:
+            kinds[kind] += 1
+    records = len(model)
+    answered_share = len(counted) / records if records else 0.0
+    agreement = outcomes.count("agree") / len(outcomes) if outcomes else None
+    return {
+        "records_in_model_answers": records,
+        "counted_answers": len(counted),
+        "answered_share": round(answered_share, 3),
+        "counted_answers_on_the_sheet": on_sheet,
+        "person_gave_a_confident_number": len(outcomes),
+        "person_confident_share_of_counted_on_the_sheet": (
+            round(len(outcomes) / on_sheet, 3) if on_sheet else None
+        ),
+        "model_against_person": _tally(outcomes),
+        "agreement_share": None if agreement is None else round(agreement, 3),
+        "by_model_evidence": {name: _tally(found) for name, found in sorted(by_evidence.items())},
+        "person_gave_a_guess": kinds["guess"],
+        "person_cannot_tell": kinds["cannot_tell"],
+        "person_found_no_number": kinds["no_number"],
+        "person_blank_or_unclear": kinds["blank"] + kinds["unclear"],
+        "sheet_rows_that_are_not_counted_answers": kinds["not_a_counted_answer"],
+        "pilot_gate": {
+            "answered_share_needed": PILOT_ANSWERED_SHARE,
+            "answered_share_meets_gate": answered_share >= PILOT_ANSWERED_SHARE,
+            "agreement_share_needed": PILOT_AGREEMENT_SHARE,
+            "agreement_share_meets_gate": agreement is not None
+            and agreement >= PILOT_AGREEMENT_SHARE,
+        },
+    }
+
+
 def cross(
     dataframe: pd.DataFrame, person: list[dict[str, str]], model: list[dict[str, str]]
 ) -> dict[str, object]:
@@ -406,15 +497,33 @@ def main(argv=None) -> int:
     crossing.add_argument("workbook", type=Path, help="the same development workbook")
     crossing.add_argument("person", type=Path, help="the person's filled sheet")
     crossing.add_argument("model", type=Path, help="the model's answers in the same layout")
+    pilot = commands.add_parser(
+        "pilot-sheet", help="write the sheet of the model's counted answers, without them"
+    )
+    pilot.add_argument("workbook", type=Path, help="the workbook the model worked on")
+    pilot.add_argument("model", type=Path, help="the model's answers")
+    pilot.add_argument("--output", type=Path, required=True)
+    pilot.add_argument("--seed", type=int, default=SEED)
+    comparing = commands.add_parser("compare", help="the person's reading against the model's")
+    comparing.add_argument("person", type=Path, help="the person's filled pilot sheet")
+    comparing.add_argument("model", type=Path, help="the model's answers")
     args = parser.parse_args(argv)
+    if args.command in ("sheet", "pilot-sheet") and args.output.exists():
+        parser.error("the output file exists; it may hold answers, so it is not overwritten")
     if args.command == "sheet":
         if not 1 <= args.rows <= 200:
             parser.error("--rows must be 1 to 200")
-        if args.output.exists():
-            parser.error("the output file exists; it may hold answers, so it is not overwritten")
     try:
+        if args.command == "compare":
+            print(json.dumps(compare(read_sheet(args.person), read_sheet(args.model)), indent=2))
+            return 0
         dataframe = read_excel_any(args.workbook)
-        if args.command == "sheet":
+        if args.command == "pilot-sheet":
+            chosen, result = choose_counted(dataframe, read_sheet(args.model), seed=args.seed)
+            if not chosen:
+                parser.error("the model gave no counted answer")
+            write_sheet(chosen, args.output)
+        elif args.command == "sheet":
             used = frozenset(row["ID"] for path in args.exclude for row in read_sheet(path))
             chosen, result = choose(
                 dataframe,

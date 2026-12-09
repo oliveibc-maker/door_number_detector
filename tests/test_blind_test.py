@@ -281,6 +281,174 @@ class BlindTestTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("same row ids", errors)
 
+    def write_model(self, answers, evidence=None):
+        """The model's answers in the layout of a sheet, saved as model.xlsx."""
+        self.make_sheet()
+        self.fill(answers)
+        workbook = load_workbook(self.sheet)
+        rows = workbook["rows"]
+        rows.cell(row=1, column=8, value="EVIDENCE")
+        for number in range(2, rows.max_row + 1):
+            case = rows.cell(row=number, column=1).value
+            rows.cell(row=number, column=8, value=(evidence or {}).get(case))
+        workbook.save(self.sheet)
+        self.sheet.rename(self.root / "model.xlsx")
+        return self.root / "model.xlsx"
+
+    def model_answers(self):
+        return {
+            "c0004": ("4991", "sure", "", ""),
+            "c0005": ("4992", "fairly", "", ""),
+            "c0006": ("4993", "sure", "", ""),
+            "c0007": ("4994", "sure", "", ""),
+            "c0008": ("4995", "fairly", "", ""),
+            "c0009": ("4996", "sure", "", ""),
+            "c0010": ("4997", "guess", "", ""),
+            "c0011": ("?", "", "", ""),
+            "c0012": ("none", "", "", ""),
+        }
+
+    def test_pilot_sheet_holds_only_the_counted_answers_and_never_their_numbers(self):
+        model = self.write_model(self.model_answers())
+        pilot = self.root / "pilot.xlsx"
+
+        code, output, errors = self.run_main("pilot-sheet", self.workbook, model, "--output", pilot)
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(json.loads(output), {"records_in_answers": 12, "counted_answers": 6})
+        rows = list(load_workbook(pilot)["rows"].iter_rows())
+        ids = [row[0].value for row in rows[1:]]
+        self.assertEqual(set(ids), {f"c{n:04d}" for n in range(4, 10)})
+        self.assertNotEqual(ids, sorted(ids))
+        for row in rows[1:]:
+            self.assertIn("query=41.00", row[1].hyperlink.target)
+        cells = [
+            str(cell.value)
+            for sheet in load_workbook(pilot)
+            for r in sheet.iter_rows()
+            for cell in r
+        ]
+        self.assertFalse([text for text in cells if "499" in text])
+        self.assertEqual([cell.value for cell in rows[0]][:3], ["ID", "MAP", "NUMBER"])
+
+    def test_pilot_sheet_is_never_overwritten_and_needs_a_counted_answer(self):
+        model = self.write_model(self.model_answers())
+        pilot = self.root / "pilot.xlsx"
+        self.run_main("pilot-sheet", self.workbook, model, "--output", pilot)
+
+        code, _, errors = self.run_main("pilot-sheet", self.workbook, model, "--output", pilot)
+
+        self.assertEqual(code, 2)
+        self.assertIn("not overwritten", errors)
+        empty = self.write_model({"c0004": ("4991", "guess", "", "")})
+        code, _, errors = self.run_main(
+            "pilot-sheet", self.workbook, empty, "--output", self.root / "other.xlsx"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("no counted answer", errors)
+
+    def test_pilot_sheet_refuses_answers_of_another_workbook(self):
+        model = self.write_model(self.model_answers())
+        short = self.root / "short.xlsx"
+        pd.DataFrame([(1, "x", 41.0, -8.0, None)], columns=COLUMNS).to_excel(short, index=False)
+
+        code, _, errors = self.run_main(
+            "pilot-sheet", short, model, "--output", self.root / "pilot.xlsx"
+        )
+
+        self.assertEqual(code, 2)
+        self.assertIn("answer ids are not rows of this workbook", errors)
+
+    def test_compare_sets_the_persons_reading_against_the_models_counted_answers(self):
+        evidence = {
+            "c0004": "read",
+            "c0005": "read",
+            "c0006": "label_confirmed",
+            "c0007": "read",
+            "c0008": "label_confirmed",
+            "c0009": "read",
+        }
+        model = self.write_model(self.model_answers(), evidence)
+        self.make_sheet()
+        self.fill(
+            {
+                "c0004": ("4991", "sure", "", ""),  # agrees
+                "c0005": ("4992", "fairly", "", ""),  # agrees
+                "c0006": ("4777", "sure", "", ""),  # differs
+                "c0007": ("4994A", "sure", "", ""),  # the model's number, with a suffix
+                "c0008": ("4995", "guess", "", ""),  # a guess is not a reading
+                "c0009": ("?", "", "", ""),
+                "c0010": ("4997", "sure", "", ""),  # not a counted answer
+            }
+        )
+
+        code, output, errors = self.run_main("compare", self.sheet, model)
+
+        self.assertEqual(code, 0, errors)
+        for secret in ("499", "477", "41.0", "-8.0"):
+            self.assertNotIn(secret, output)
+        result = json.loads(output)
+        self.assertEqual(result["records_in_model_answers"], 12)
+        self.assertEqual((result["counted_answers"], result["answered_share"]), (6, 0.5))
+        self.assertEqual(result["counted_answers_on_the_sheet"], 6)
+        self.assertEqual(result["person_gave_a_confident_number"], 4)
+        self.assertEqual(
+            result["model_against_person"],
+            {"numbers_given": 4, "agree": 2, "differ_in_suffix_only": 1, "differ": 1},
+        )
+        self.assertEqual(result["agreement_share"], 0.5)
+        self.assertEqual(result["by_model_evidence"]["read"]["agree"], 2)
+        self.assertEqual(result["by_model_evidence"]["read"]["differ_in_suffix_only"], 1)
+        self.assertEqual(result["by_model_evidence"]["label_confirmed"]["differ"], 1)
+        self.assertEqual(
+            (
+                result["person_gave_a_guess"],
+                result["person_cannot_tell"],
+                result["sheet_rows_that_are_not_counted_answers"],
+            ),
+            (1, 1, 6),  # this sheet has all twelve rows, six of them not counted
+        )
+        self.assertEqual(
+            result["pilot_gate"],
+            {
+                "answered_share_needed": 0.25,
+                "answered_share_meets_gate": True,
+                "agreement_share_needed": 0.8,
+                "agreement_share_meets_gate": False,
+            },
+        )
+
+    def test_compare_has_no_agreement_when_the_person_read_nothing(self):
+        model = self.write_model(self.model_answers())
+        self.make_sheet()
+
+        code, output, errors = self.run_main("compare", self.sheet, model)
+
+        self.assertEqual(code, 0, errors)
+        result = json.loads(output)
+        self.assertIsNone(result["agreement_share"])
+        self.assertFalse(result["pilot_gate"]["agreement_share_meets_gate"])
+        self.assertEqual(result["person_confident_share_of_counted_on_the_sheet"], 0.0)
+
+    def test_compare_refuses_ids_it_cannot_match_or_that_repeat(self):
+        model = self.write_model(self.model_answers())
+        foreign = self.root / "foreign.xlsx"
+        self.make_sheet()
+        workbook = load_workbook(self.sheet)
+        workbook["rows"].cell(row=2, column=1, value="c9999")
+        workbook.save(foreign)
+        repeated = self.root / "repeated.xlsx"
+        workbook = load_workbook(self.sheet)
+        workbook["rows"].cell(row=3, column=1, value=workbook["rows"].cell(row=2, column=1).value)
+        workbook.save(repeated)
+
+        code, _, errors = self.run_main("compare", foreign, model)
+        self.assertEqual(code, 2)
+        self.assertIn("are not rows of the model's answers", errors)
+        code, _, errors = self.run_main("compare", repeated, model)
+        self.assertEqual(code, 2)
+        self.assertIn("row ids repeat", errors)
+
     def test_the_rule_has_three_bands_fixed_in_advance(self):
         band = load().band
 

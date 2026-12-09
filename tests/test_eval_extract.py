@@ -449,6 +449,164 @@ class EvalExtractTests(unittest.TestCase):
         self.assertEqual(len(holdout), 1)
         self.assertEqual(source.queried, ["20", "40"])
 
+    def test_a_record_has_no_number_when_its_label_holds_no_digit(self):
+        for label in ("Rua Teste Alfa", "", None, float("nan"), "S/N"):
+            self.assertTrue(eval_extract._no_number(label), label)
+        for label in ("Rua Teste Alfa 12", "12", "Rua 25 de Abril", "7A", "Rua Teste 5-7"):
+            self.assertFalse(eval_extract._no_number(label), label)
+
+    def test_no_number_mode_keeps_only_records_without_a_number_and_drops_base_rows(self):
+        source = FakeSource(
+            {
+                "20": street(["Rua Alfa", "Rua Alfa 3", "Rua Alfa", "Rua 25 de Abril", ""]),
+                "40": street(["Rua Beta 8", "Rua Beta"], start=2),
+            }
+        )
+
+        dev, holdout, counts = eval_extract.build_workbooks(
+            base_dev=base_dev(),
+            dev_streets=["20"],
+            holdout_streets=["40"],
+            query=source,
+            rows_per_street=2,
+            no_number=True,
+        )
+
+        self.assertEqual(len(dev), 2)
+        self.assertEqual(set(dev["ID_RUA"]), {"20"})
+        self.assertTrue(all(eval_extract._no_number(label) for label in dev["NOME_COMPLETO_PORTA"]))
+        self.assertEqual(len(holdout), 1)
+        self.assertEqual(counts["rows_with_a_number"], 3)
+        self.assertNotIn("rows_without_single_number", counts)
+        self.assertEqual(list(dev.columns), eval_extract._COLUMNS)
+
+    def run_no_number(self, root, *extra, streets=("100", "101", "102")):
+        base = root / "base.xlsx"
+        earlier = root / "earlier.xlsx"
+        base_dev().to_excel(base, index=False)
+        pd.DataFrame({"ID_RUA": [7, 8, None], "NOME_COMPLETO_PORTA": ["1", "2", "3"]}).to_excel(
+            earlier, index=False
+        )
+        rows = street(["Rua Alfa", "Rua Alfa 3", "Rua Gama", "Rua Delta"])
+        output, error = StringIO(), StringIO()
+        with (
+            patch.object(eval_extract, "Config"),
+            patch.object(eval_extract, "connect_sqlserver", return_value=Mock()),
+            patch.object(eval_extract, "discover_indexed_streets", return_value=list(streets)) as d,
+            patch.object(eval_extract, "query_sqlserver", return_value=rows),
+            redirect_stdout(output),
+            redirect_stderr(error),
+        ):
+            try:
+                code = eval_extract.main(
+                    [
+                        "--base-dev",
+                        str(base),
+                        "--auto-streets",
+                        "--no-number",
+                        "--exclude-streets-of",
+                        str(earlier),
+                        "--output-dir",
+                        str(root / "eval"),
+                        *extra,
+                    ]
+                )
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, output.getvalue(), error.getvalue(), d
+
+    def test_no_number_preview_makes_no_queries_and_names_what_it_will_draw(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code, output, _, discover = self.run_no_number(Path(directory))
+
+        self.assertEqual(code, 0)
+        discover.assert_not_called()
+        summary = json.loads(output)
+        self.assertEqual(summary["records"], "without_a_number")
+        self.assertEqual(summary["earlier_workbooks"], 2)
+
+    def test_the_preview_of_the_default_mode_still_names_rows_with_a_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code, output = self.run_main(Path(directory))
+
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["records"], "with_one_number")
+
+    def test_no_number_run_excludes_every_earlier_street_and_prints_counts_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            code, output, _, discover = self.run_no_number(root, "--confirm-query")
+            dev = pd.read_excel(root / "eval" / "dev.xlsx", dtype={"NOME_COMPLETO_PORTA": str})
+
+        self.assertEqual(code, 0)
+        self.assertEqual(discover.call_args.kwargs["excluded_ids"], {"10", "7", "8"})
+        self.assertEqual(len(dev), 9)
+        self.assertEqual(set(dev["ID_RUA"].map(str)), {"100", "101", "102"})
+        self.assertTrue(dev["NOME_COMPLETO_PORTA"].map(eval_extract._no_number).all())
+        counts = json.loads(output)
+        self.assertEqual(counts["dev_rows"], 9)
+        self.assertEqual(counts["base_dev_rows"], 2)
+        self.assertEqual(counts["rows_with_a_number"], 3)
+        self.assertNotIn("Alfa", output)
+
+    def test_explicit_streets_must_not_be_streets_of_an_earlier_workbook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / "base.xlsx"
+            earlier = root / "earlier.xlsx"
+            base_dev().to_excel(base, index=False)
+            pd.DataFrame({"ID_RUA": [20]}).to_excel(earlier, index=False)
+            error = StringIO()
+            with (
+                patch.object(eval_extract, "Config"),
+                patch.object(eval_extract, "connect_sqlserver", return_value=Mock()),
+                patch.object(eval_extract, "query_sqlserver") as query,
+                redirect_stderr(error),
+                self.assertRaises(SystemExit),
+            ):
+                eval_extract.main(
+                    [
+                        "--base-dev",
+                        str(base),
+                        "--dev-streets",
+                        "20",
+                        "--holdout-streets",
+                        "40",
+                        "--no-number",
+                        "--exclude-streets-of",
+                        str(earlier),
+                        "--output-dir",
+                        str(root / "eval"),
+                        "--confirm-query",
+                    ]
+                )
+
+        self.assertIn("a street of an earlier workbook", error.getvalue())
+        query.assert_not_called()
+
+    def test_an_excluded_workbook_needs_a_street_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / "base.xlsx"
+            earlier = root / "earlier.xlsx"
+            base_dev().to_excel(base, index=False)
+            pd.DataFrame({"OTHER": [1]}).to_excel(earlier, index=False)
+            error = StringIO()
+            with redirect_stderr(error), self.assertRaises(SystemExit):
+                eval_extract.main(
+                    [
+                        "--base-dev",
+                        str(base),
+                        "--auto-streets",
+                        "--exclude-streets-of",
+                        str(earlier),
+                        "--output-dir",
+                        str(root / "eval"),
+                    ]
+                )
+
+        self.assertIn("no ID_RUA column", error.getvalue())
+
     def test_street_ids_must_be_numeric_and_unique(self):
         for value in ("20,20", "20;DROP", ""):
             with self.subTest(value=value), redirect_stderr(StringIO()):

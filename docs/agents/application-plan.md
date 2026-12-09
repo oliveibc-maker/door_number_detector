@@ -135,6 +135,25 @@ the counted answers' records blind, about 66 of them, about 2.5 hours at the H1 
 
 If the gate fails, stop and report. Do not tune on the pilot rows.
 
+### Built (2026-12-09): WP1 and WP2
+
+- WP1: `core.eval_extract --no-number` draws usable records whose door label holds no
+  digit (an empty label counts), up to `--rows-per-street` per street, 200 in `dev.xlsx`.
+  The rows of `--base-dev` are not copied in this mode. Their streets, and those of every
+  workbook given with `--exclude-streets-of` (repeatable), are kept out of the draw; with
+  explicit `--dev-streets` a selected street of an earlier workbook is refused. The
+  preview and the counts say which kind of record is drawn (`records`,
+  `earlier_workbooks`, `rows_with_a_number`). A holdout of up to 10 further streets is
+  written as before and is a reserve of no-number records.
+- WP2: `scripts/blind_test.py pilot-sheet WORKBOOK ANSWERS --output SHEET` and
+  `compare PERSON_SHEET ANSWERS`. `compare` needs no workbook. Its `pilot_gate` holds the
+  two shares of the gate and whether each meets it, and no overall verdict: the gate's
+  "unclear" case is a judgement against the WP3 baseline.
+- The agent needs no change: `street_agent run` takes the pilot's `dev.xlsx` as TARGETS,
+  and its case ids (`c0001`, ...) are the ones `blind_test` uses.
+- Still to do for the pilot: WP3 (the baseline, on 402) and the run itself, each on the
+  user's go.
+
 ## Phase 2: cost and speed (no change to what the model sees)
 
 ### WP4: prompt caching
