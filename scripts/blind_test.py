@@ -81,7 +81,10 @@ BAR_WRONG_SHARE = 0.25
 BAR_ANSWERED_SHARE = 0.50
 # The pilot gate of docs/agents/application-plan.md, fixed before any pilot row is run.
 PILOT_ANSWERED_SHARE = 0.25
-PILOT_AGREEMENT_SHARE = 0.80
+# Agreement with the person runs about 9 points above agreement with the registry, because
+# the two make the same mistakes (the baseline on run B), so 80% right becomes about 90%.
+PILOT_AGREEMENT_SHARE = 0.90
+PILOT_AGREEMENT_UNCLEAR_SHARE = 0.85
 INSTRUCTIONS = (
     "Open each MAP link and find the door number as you normally would.",
     "Do not look the record up anywhere else: the point is to work from the pin alone.",
@@ -348,6 +351,15 @@ def choose_counted(
     return chosen, {"records_in_answers": len(confident), "counted_answers": len(chosen)}
 
 
+def agreement_band(agreement: float | None) -> str:
+    """`pass` from the gate's share, `unclear` down to the unclear share, else `fail`."""
+    if agreement is None:
+        return "no_confident_reading"
+    if agreement >= PILOT_AGREEMENT_SHARE:
+        return "pass"
+    return "unclear" if agreement >= PILOT_AGREEMENT_UNCLEAR_SHARE else "fail"
+
+
 def compare(person: list[dict[str, str]], model: list[dict[str, str]]) -> dict[str, object]:
     """The person's blind reading of the counted answers against the model's, for records
     without a registry number. Agreement is not accuracy: the person is a noisy reference
@@ -408,6 +420,8 @@ def compare(person: list[dict[str, str]], model: list[dict[str, str]]) -> dict[s
             "agreement_share_needed": PILOT_AGREEMENT_SHARE,
             "agreement_share_meets_gate": agreement is not None
             and agreement >= PILOT_AGREEMENT_SHARE,
+            "agreement_unclear_from": PILOT_AGREEMENT_UNCLEAR_SHARE,
+            "agreement_band": agreement_band(agreement),
         },
     }
 

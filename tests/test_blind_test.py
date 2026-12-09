@@ -413,10 +413,22 @@ class BlindTestTests(unittest.TestCase):
             {
                 "answered_share_needed": 0.25,
                 "answered_share_meets_gate": True,
-                "agreement_share_needed": 0.8,
+                "agreement_share_needed": 0.9,
                 "agreement_share_meets_gate": False,
+                "agreement_unclear_from": 0.85,
+                "agreement_band": "fail",
             },
         )
+
+    def test_the_agreement_gate_has_three_bands_fixed_in_advance(self):
+        band = load().agreement_band
+
+        self.assertEqual(band(None), "no_confident_reading")
+        self.assertEqual(band(1.0), "pass")
+        self.assertEqual(band(0.9), "pass")
+        self.assertEqual(band(0.899), "unclear")
+        self.assertEqual(band(0.85), "unclear")
+        self.assertEqual(band(0.849), "fail")
 
     def test_compare_has_no_agreement_when_the_person_read_nothing(self):
         model = self.write_model(self.model_answers())
@@ -428,6 +440,7 @@ class BlindTestTests(unittest.TestCase):
         result = json.loads(output)
         self.assertIsNone(result["agreement_share"])
         self.assertFalse(result["pilot_gate"]["agreement_share_meets_gate"])
+        self.assertEqual(result["pilot_gate"]["agreement_band"], "no_confident_reading")
         self.assertEqual(result["person_confident_share_of_counted_on_the_sheet"], 0.0)
 
     def test_compare_refuses_ids_it_cannot_match_or_that_repeat(self):

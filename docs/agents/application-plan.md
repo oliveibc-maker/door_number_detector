@@ -114,6 +114,24 @@ in: `cross` between the user's sheet and the rule-2 answers of run B gives the s
 counted answers the user could also read and the share that agree. This is what the pilot
 is held against, because the user's reading is not the truth either.
 
+Result (2026-12-09), run B's 50 rows, the model's 22 counted answers under the final
+rule, the user's blind sheet from H1:
+
+| | Records |
+|---|---|
+| Model's counted answers | 22 |
+| The user also read a confident number | 20 (91%) |
+| Both gave the same number | 19 |
+| Both answered, different numbers | 1 |
+| Only the model answered | 2 |
+| Same number, and the registry differs | 1 |
+
+Agreement when both answered: 19 of 20 (95%). Against the registry the same 22 answers
+were right 19 times (86%). So agreement with the user runs about 9 points above
+agreement with the registry: the user and the model make the same mistakes where the pin
+is ambiguous. A gate on agreement with the user must therefore be higher than the
+registry bar's 80% right to be as strict: 80% plus 9 points is about 90%.
+
 ### Run (user's go)
 
 Run `core.street_agent run` on the 200 records, model, settings and code as frozen in the
@@ -125,10 +143,12 @@ the counted answers' records blind, about 66 of them, about 2.5 hours at the H1 
 
 - **Answered:** at least 25% of the 200 records get a counted answer (the same bar as
   the confirmation, measured directly, needing no reference).
-- **Agreement:** among counted answers where the user also reads a confident number, at
-  least 80% agree, suffix differences counted as disagreements. The baseline from WP3 is
-  reported next to it. If the result is below the gate but within the baseline's own
-  disagreement, the pilot is reported as unclear, not as a pass.
+- **Agreement (fixed by the user, 2026-12-09, option 1):** among counted answers where
+  the user also reads a confident number, suffix differences counted as disagreements:
+  **at least 90% agree is a pass; 85% up to 90% is unclear; below 85% is a fail.** It is
+  90% and not the registry bar's 80% because agreement with the user runs about 9 points
+  above agreement with the registry (WP3). The baseline from WP3, 95%, is reported next
+  to it. `compare` prints the band as `agreement_band`.
 - **Also reported:** the user's confident reads as a share of counted answers, the
   precision-level mix of the pilot (through `score_by_level.py`'s lookup), the mix of
   evidence, views and tokens per record.
@@ -147,12 +167,14 @@ If the gate fails, stop and report. Do not tune on the pilot rows.
   written as before and is a reserve of no-number records.
 - WP2: `scripts/blind_test.py pilot-sheet WORKBOOK ANSWERS --output SHEET` and
   `compare PERSON_SHEET ANSWERS`. `compare` needs no workbook. Its `pilot_gate` holds the
-  two shares of the gate and whether each meets it, and no overall verdict: the gate's
-  "unclear" case is a judgement against the WP3 baseline.
+  two shares of the gate, whether the answered share meets it, and the agreement band
+  (`pass`, `unclear`, `fail`) once the user fixed the agreement gate; there is no overall
+  verdict.
 - The agent needs no change: `street_agent run` takes the pilot's `dev.xlsx` as TARGETS,
   and its case ids (`c0001`, ...) are the ones `blind_test` uses.
-- Still to do for the pilot: WP3 (the baseline, on 402) and the run itself, each on the
-  user's go.
+- Done since: WP3, the baseline, and the agreement gate (below). D4 is decided: the
+  user's blind reading is the pilot's reference, with a 90% gate.
+- Still to do for the pilot: the extract and the run itself, each on the user's go.
 
 ## Phase 2: cost and speed (no change to what the model sees)
 
