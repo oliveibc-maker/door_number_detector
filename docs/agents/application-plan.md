@@ -203,6 +203,35 @@ If the gate fails, stop and report. Do not tune on the pilot rows.
   user's blind reading is the pilot's reference, with a 90% gate.
 - Still to do for the pilot: the extract and the run itself, each on the user's go.
 
+### Pilot run result (2026-12-09): the answered share is not met
+
+The run (`v2-pilot`, 200 records, `Core: Claude Sonnet 5.5`, code frozen at `9f4d89d`)
+started 15:53 and ended 18:35 (about 49 s per record, one process, no early stop, no
+resume). Counts only:
+
+| | Records | Share of 200 |
+|---|---|---|
+| Counted answer (sure read 14 + label confirmed 7) | 21 | 10.5% |
+| A number given but not counted (guess) | 57 | 28.5% |
+| No number (the model says the door has none) | 39 | 19.5% |
+| Cannot tell | 83 | 41.5% |
+
+- The gate's answered share is 25% (50 of 200); the pilot reached 21. **The gate fails
+  on the answered share, before any reading by the user.** The confirmation's 35.5% on
+  records with a known number did not transfer to records without one.
+- The 57 uncounted numbers by evidence: label unconfirmed 22, nothing 12, doubtful read
+  13, read confirmed 3, register 7. By the answer rule none counts.
+- Counted answers in the confirmation were 26 label-confirmed of 60 (43%); here 7 of 21
+  (33%) and, because far fewer records reach a counted answer, 3.5% of the 200 against
+  15% of the 169.
+- Cost: 29.7M input tokens (148.6k per record), 0.39M output tokens, 1,685 gateway
+  calls (8.4 per record), 1,423 Street View images (EUR 9.11, 7.1 per record), 400 aerial
+  maps and 200 road maps; views by aim: pin 664, view point 438, heading 302, map point
+  46; 627 close views; 35 pushbacks. The cost per counted answer is about 1.4M input
+  tokens and EUR 0.43 Street View.
+- The agreement band is not measured: no sheet was read. The gate is not changed after
+  the run and nothing is tuned on these rows.
+
 ## Phase 2: cost and speed (no change to what the model sees)
 
 ### WP4: prompt caching
