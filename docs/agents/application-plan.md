@@ -229,8 +229,57 @@ resume). Counts only:
   maps and 200 road maps; views by aim: pin 664, view point 438, heading 302, map point
   46; 627 close views; 35 pushbacks. The cost per counted answer is about 1.4M input
   tokens and EUR 0.43 Street View.
-- The agreement band is not measured: no sheet was read. The gate is not changed after
-  the run and nothing is tuned on these rows.
+- The gate is not changed after the run and nothing is tuned on these rows.
+
+### Pilot reading result (2026-12-09): the agreement is met, on 14 answers
+
+The user read the 21 counted records blind (the user gave each reading in chat, the
+sheet was typed from them; the model's numbers were not seen). `blind_test.py compare`,
+counts only:
+
+| | Records |
+|---|---|
+| Counted answers on the sheet | 21 |
+| The user gave a confident number (sure or fairly) | 14 (67%) |
+| ... the model's number is the same | 14 |
+| ... differs in a suffix only / differs | 0 / 0 |
+| The user gave a guess | 2 |
+| The user could not tell (`?`) | 2 |
+| The user found no number at the entrance | 3 |
+
+- By the model's evidence: sure reads 13 of 13 the same, confirmed labels 1 of 1.
+- **Agreement 14 of 14 (100%): the 90% band is `pass`.** The sample is small: with 14 of
+  14 the lower 95% bound is about 81%, so this does not show 90%. The copy of
+  `blind_test.py` that ran on 402 was the older one (it printed 80% as the share
+  needed, no band); the figures are the same and the fixed 90% gate is applied here.
+- **Not in the gate, but relevant:** on 3 of the 21 counted answers the user found no
+  number at the entrance (a barrack with no door, a house under construction, an
+  abandoned house), where the model gave a counted number. On 4 more the user could not
+  read a number with confidence. So of the 21 counted answers, 14 are confirmed by the
+  user, 3 are contradicted in the sense that the user saw no number, and 4 are
+  undecided. The accuracy of the counted answers lies between 67% (14 of 21) and 100%.
+- **Verdict by the fixed gate:** the answered share fails (21 of 200 against 50), the
+  agreement passes (14 of 14). The gate has two parts and both have to be met, so
+  the pilot fails. By the plan, stop and report; the gate is not changed and nothing is
+  tuned on these rows.
+
+### Decision (user, 2026-12-09): the pilot is invalidated, the bar stays
+
+After the reading the user judged the pilot badly planned and invalidated it: only the
+21 counted answers were read, so the pilot measured how accurate the counted answers
+are but not how many of the 179 other records had a number a person could read. The
+user will not read a sample of those 179 and does not want the bar changed.
+
+- **The bar stays** as fixed before the run: at least 25% of the records answered, at
+  least 90% agreement. It is not lowered to fit the 10.5%.
+- **The pilot is not evidence** for or against the application. The counts above stay
+  as a record of what the run measured; nothing is concluded from them, and nothing is
+  tuned on these rows.
+- **Phases 2 and 3 are not started.** They were to follow a passed phase 1, and phase 1
+  has neither passed nor failed validly. Whether and how to test the transfer to records
+  without a number is open; no new run without the user's go and a gate fixed before it.
+- **Still unused:** `C:\dnd\eval\n6\holdout.xlsx` (50 no-number rows) and
+  `C:\dnd\eval\n4\holdout.xlsx` (35 rows).
 
 ## Phase 2: cost and speed (no change to what the model sees)
 
