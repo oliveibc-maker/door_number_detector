@@ -939,3 +939,59 @@ Still to do, in this order:
 - Run once; scored once on 402 with `blind_test.py score` against `n4\dev.xlsx`. The
   score's `h2_bar` shows the two shares; its `passes` field still applies the old bar and
   is not the verdict here.
+
+### The confirmation: the run (2026-12-06)
+
+Run once on the 169 rows, at commit `a3e6cbc`, model `Core: Claude Sonnet 5.5`. It
+stopped twice and was resumed with the same command, which skips finished records: at
+98 records on a connection error of the aerial map service, and at 162 records on the
+cap of 25 million input tokens per output folder. For the last 7 records the cap was
+raised with `--max-input-tokens 26500000`; code and settings did not change.
+
+| | Records |
+|---|---|
+| Counted: `read`, sure | 34 |
+| Counted: `label_confirmed` | 26 |
+| **Counted** | **60 of 169 (36%)** |
+| Number as a guess (`label` 27, `register` 19, `read_doubtful` 18, `nothing` 9, `read_confirmed` 5) | 78 |
+| Cannot tell | 21 |
+| No number | 10 |
+
+The answered share of the bar (43 of 169) is met. The wrong share is known only after
+the score on 402.
+
+Views: 1,280 (585 `pin`, 393 `view_point`, 259 `heading`, 39 `map_point`), 583 of them
+close; 23 push-backs; 2 invalid steps. Paid: 1,240 Street View images (EUR 7.94), 339
+aerial maps, 169 road maps, 1,474 gateway calls, 25.94 million gateway input tokens and
+0.35 million output tokens. Per record: 153 thousand input tokens and 7.3 Street View
+images, against 114 thousand and 5.4 in run C.
+
+### The confirmation: the score (2026-12-09)
+
+Scored once on 402 against `n4\dev.xlsx`.
+
+| Counted answers | Given | Agree | Suffix only | Differ | Wrong |
+|---|---|---|---|---|---|
+| `read`, sure | 34 | 26 | 2 | 6 | 8 (24%) |
+| `label_confirmed` | 26 | 23 | 0 | 3 | 3 (12%) |
+| **All** | **60** | **49** | **2** | **9** | **11 (18.3%)** |
+
+**The bar is met: 18.3% of counted answers wrong (at most 20%), 35.5% of records
+answered (at least 25%).** The margin is one answer: 12 wrong of 60 would still pass,
+13 would not. The score's `passes` field is false because it applies the old bar.
+
+What the result does and does not say:
+
+- On rows of streets never used before, about 1 counted answer in 5 or 6 differs from
+  the registry, and about 1 record in 3 gets a counted answer. With 60 answers the true
+  wrong share is not known closely: it could be near 10% or near 30%.
+- Sure reads were wrong more often here (8 of 34) than in runs B and C (2 of 22).
+  Confirmed labels were about as before (3 of 26 here, 4 of 21 there). Over the three
+  runs: sure reads 46 right of 56, confirmed labels 40 right of 47.
+- The answers that do not count are right about half the time (39 right of 78), so
+  leaving them out is what the rule is for. `read_confirmed` was 4 right of 5 here,
+  after 2 of 7 before; it stays out, as fixed.
+- Of the 109 records without a counted answer, 78 have a number given as a guess, 21
+  could not be told and 10 show an entrance without a number.
+
+The rule is not changed after this run. `n4\holdout.xlsx` (35 rows) is untouched.

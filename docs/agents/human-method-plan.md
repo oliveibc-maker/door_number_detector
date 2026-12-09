@@ -423,3 +423,9 @@ changed, the 50 rows of the blind sheet scored 24% wrong with 58% answered (they
 used up by then). The scored run on 77 fresh rows gave **28% wrong with 42% answered: the
 bar is not met.** 22% of the fresh rows have no Street View panorama within 45 m.
 Answers the model marks `sure` were 20 right of 22 over both runs.
+
+With the answer rule of step H3 (only sure reads and confirmed map labels count), the
+confirmation on 169 rows of streets never used before gave **18.3% of counted answers
+wrong with 35.5% of records answered (2026-12-09): the bar agreed beforehand, at most
+20% wrong and at least 25% answered, is met, by one answer.** The next step is to plan
+the work on the application.
