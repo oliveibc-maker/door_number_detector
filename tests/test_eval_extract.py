@@ -455,45 +455,86 @@ class EvalExtractTests(unittest.TestCase):
         for label in ("Rua Teste Alfa 12", "12", "Rua 25 de Abril", "7A", "Rua Teste 5-7"):
             self.assertFalse(eval_extract._no_number(label), label)
 
-    def test_no_number_mode_keeps_only_records_without_a_number_and_drops_base_rows(self):
-        source = FakeSource(
-            {
-                "20": street(["Rua Alfa", "Rua Alfa 3", "Rua Alfa", "Rua 25 de Abril", ""]),
-                "40": street(["Rua Beta 8", "Rua Beta"], start=2),
-            }
+    @staticmethod
+    def draw(streets, with_number=1, first=0.0):
+        """One random-page draw: per street one record without a number and `with_number`
+        with one, as the cursor returns them (ID_RUA, label, LAT, LON)."""
+        rows = []
+        for index, street in enumerate(streets):
+            for label in ["Rua Teste Alfa"] + ["Rua Teste Alfa 12"] * with_number:
+                rows.append((street, label, 39.0 + first + index / 1000, -8.0 - len(rows) / 1e5))
+        return rows
+
+    def random_connection(self, *draws):
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        cursor.fetchall.side_effect = list(draws)
+        return connection, cursor
+
+    def test_random_pages_give_records_without_a_number_a_few_per_street(self):
+        streets = [100 + value for value in range(300)]
+        connection, cursor = self.random_connection(self.draw(streets))
+
+        dev, holdout, counts = eval_extract.sample_no_number_records(
+            connection, dev_rows=200, holdout_rows=50, rows_per_street=2, seed=3
         )
 
-        dev, holdout, counts = eval_extract.build_workbooks(
-            base_dev=base_dev(),
-            dev_streets=["20"],
-            holdout_streets=["40"],
-            query=source,
-            rows_per_street=2,
-            no_number=True,
-        )
-
-        self.assertEqual(len(dev), 2)
-        self.assertEqual(set(dev["ID_RUA"]), {"20"})
-        self.assertTrue(all(eval_extract._no_number(label) for label in dev["NOME_COMPLETO_PORTA"]))
-        self.assertEqual(len(holdout), 1)
-        self.assertEqual(counts["rows_with_a_number"], 3)
-        self.assertNotIn("rows_without_single_number", counts)
+        self.assertEqual((len(dev), len(holdout)), (200, 50))
         self.assertEqual(list(dev.columns), eval_extract._COLUMNS)
+        self.assertTrue(dev["NOME_COMPLETO_PORTA"].map(eval_extract._no_number).all())
+        self.assertFalse(set(dev["ID_RUA"]) & set(holdout["ID_RUA"]))
+        self.assertEqual(counts["random_draws"], 1)
+        self.assertEqual(counts["rows_sampled"], 600)
+        self.assertEqual(counts["rows_with_a_number"], 300)
+        sql = " ".join(call.args[0] for call in cursor.execute.call_args_list)
+        self.assertIn("TABLESAMPLE SYSTEM (2000 ROWS) REPEATABLE (3000)", sql)
+        self.assertIn("READ UNCOMMITTED", sql)
+        self.assertIn("ESTADO_PORTA", sql)
 
-    def run_no_number(self, root, *extra, streets=("100", "101", "102")):
+    def test_random_pages_draw_again_until_enough_and_then_stop(self):
+        first = self.draw([100 + value for value in range(100)])
+        second = self.draw([300 + value for value in range(100)], first=1.0)
+        third = self.draw([500 + value for value in range(100)], first=2.0)
+        connection, cursor = self.random_connection(first, second, third)
+
+        dev, holdout, counts = eval_extract.sample_no_number_records(
+            connection, dev_rows=120, holdout_rows=30, rows_per_street=1, seed=0
+        )
+
+        self.assertEqual((len(dev), len(holdout)), (120, 30))
+        self.assertEqual(counts["random_draws"], 2)
+        self.assertEqual(
+            [call for call in cursor.execute.call_args_list if "REPEATABLE" in call.args[0]][1]
+            .args[0]
+            .count("REPEATABLE (1)"),
+            1,
+        )
+
+    def test_random_pages_skip_excluded_streets_and_repeated_records(self):
+        rows = self.draw([100, 101, 102])
+        connection, _ = self.random_connection(rows, rows, rows, rows, rows, rows)
+
+        dev, holdout, counts = eval_extract.sample_no_number_records(
+            connection, dev_rows=10, holdout_rows=0, excluded_streets={"101"}, seed=0
+        )
+
+        self.assertEqual(sorted(dev["ID_RUA"]), ["100", "102"])
+        self.assertEqual(len(holdout), 0)
+        self.assertEqual(counts["random_draws"], eval_extract.MAX_RANDOM_DRAWS)
+        self.assertEqual(counts["streets_with_a_record"], 2)
+
+    def run_no_number(self, root, *extra, rows=None):
         base = root / "base.xlsx"
         earlier = root / "earlier.xlsx"
         base_dev().to_excel(base, index=False)
-        pd.DataFrame({"ID_RUA": [7, 8, None], "NOME_COMPLETO_PORTA": ["1", "2", "3"]}).to_excel(
+        pd.DataFrame({"ID_RUA": [100, 8, None], "NOME_COMPLETO_PORTA": ["1", "2", "3"]}).to_excel(
             earlier, index=False
         )
-        rows = street(["Rua Alfa", "Rua Alfa 3", "Rua Gama", "Rua Delta"])
+        connection, _ = self.random_connection(*([rows] * 6 if rows else []))
         output, error = StringIO(), StringIO()
         with (
             patch.object(eval_extract, "Config"),
-            patch.object(eval_extract, "connect_sqlserver", return_value=Mock()),
-            patch.object(eval_extract, "discover_indexed_streets", return_value=list(streets)) as d,
-            patch.object(eval_extract, "query_sqlserver", return_value=rows),
+            patch.object(eval_extract, "connect_sqlserver", return_value=connection),
             redirect_stdout(output),
             redirect_stderr(error),
         ):
@@ -502,7 +543,6 @@ class EvalExtractTests(unittest.TestCase):
                     [
                         "--base-dev",
                         str(base),
-                        "--auto-streets",
                         "--no-number",
                         "--exclude-streets-of",
                         str(earlier),
@@ -513,76 +553,65 @@ class EvalExtractTests(unittest.TestCase):
                 )
             except SystemExit as exit_:
                 code = exit_.code
-        return code, output.getvalue(), error.getvalue(), d
+        return code, output.getvalue(), error.getvalue(), connection
 
     def test_no_number_preview_makes_no_queries_and_names_what_it_will_draw(self):
         with tempfile.TemporaryDirectory() as directory:
-            code, output, _, discover = self.run_no_number(Path(directory))
+            code, output, _, connection = self.run_no_number(Path(directory))
 
         self.assertEqual(code, 0)
-        discover.assert_not_called()
+        connection.cursor.assert_not_called()
         summary = json.loads(output)
         self.assertEqual(summary["records"], "without_a_number")
+        self.assertEqual(summary["street_selection"], "random_pages")
         self.assertEqual(summary["earlier_workbooks"], 2)
+        self.assertEqual(summary["dev_rows_wanted"], 200)
 
-    def test_the_preview_of_the_default_mode_still_names_rows_with_a_number(self):
+    def test_the_preview_of_the_default_mode_still_works(self):
         with tempfile.TemporaryDirectory() as directory:
             code, output = self.run_main(Path(directory))
 
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(output)["records"], "with_one_number")
+        self.assertEqual(json.loads(output)["queries"], 2)
 
-    def test_no_number_run_excludes_every_earlier_street_and_prints_counts_only(self):
+    def test_no_number_run_excludes_earlier_streets_and_prints_counts_only(self):
+        rows = self.draw([100, 8, 10] + [200 + value for value in range(300)], with_number=2)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            code, output, _, discover = self.run_no_number(root, "--confirm-query")
+            code, output, _, connection = self.run_no_number(
+                root, "--confirm-query", "--rows-per-street", "1", rows=rows
+            )
             dev = pd.read_excel(root / "eval" / "dev.xlsx", dtype={"NOME_COMPLETO_PORTA": str})
+            holdout = pd.read_excel(root / "eval" / "holdout.xlsx")
 
         self.assertEqual(code, 0)
-        self.assertEqual(discover.call_args.kwargs["excluded_ids"], {"10", "7", "8"})
-        self.assertEqual(len(dev), 9)
-        self.assertEqual(set(dev["ID_RUA"].map(str)), {"100", "101", "102"})
-        self.assertTrue(dev["NOME_COMPLETO_PORTA"].map(eval_extract._no_number).all())
+        streets = set(dev["ID_RUA"].map(str)) | set(holdout["ID_RUA"].map(str))
+        self.assertFalse(streets & {"100", "8", "10"})
+        self.assertEqual((len(dev), len(holdout)), (200, 50))
         counts = json.loads(output)
-        self.assertEqual(counts["dev_rows"], 9)
+        self.assertEqual(counts["dev_rows"], 200)
         self.assertEqual(counts["base_dev_rows"], 2)
-        self.assertEqual(counts["rows_with_a_number"], 3)
+        self.assertEqual(counts["random_draws"], 1)
         self.assertNotIn("Alfa", output)
+        connection.close.assert_called_once()
 
-    def test_explicit_streets_must_not_be_streets_of_an_earlier_workbook(self):
+    def test_no_number_takes_no_street_options_and_the_exclusion_needs_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             base = root / "base.xlsx"
-            earlier = root / "earlier.xlsx"
             base_dev().to_excel(base, index=False)
-            pd.DataFrame({"ID_RUA": [20]}).to_excel(earlier, index=False)
-            error = StringIO()
-            with (
-                patch.object(eval_extract, "Config"),
-                patch.object(eval_extract, "connect_sqlserver", return_value=Mock()),
-                patch.object(eval_extract, "query_sqlserver") as query,
-                redirect_stderr(error),
-                self.assertRaises(SystemExit),
+            for extra, message in (
+                (["--auto-streets", "--no-number"], "takes no street options"),
+                (["--dev-streets", "20", "--no-number"], "takes no street options"),
+                (["--auto-streets", "--exclude-streets-of", str(base)], "with --no-number only"),
+                ([], "one of --dev-streets"),
             ):
-                eval_extract.main(
-                    [
-                        "--base-dev",
-                        str(base),
-                        "--dev-streets",
-                        "20",
-                        "--holdout-streets",
-                        "40",
-                        "--no-number",
-                        "--exclude-streets-of",
-                        str(earlier),
-                        "--output-dir",
-                        str(root / "eval"),
-                        "--confirm-query",
-                    ]
-                )
-
-        self.assertIn("a street of an earlier workbook", error.getvalue())
-        query.assert_not_called()
+                error = StringIO()
+                with redirect_stderr(error), self.assertRaises(SystemExit):
+                    eval_extract.main(
+                        ["--base-dev", str(base), "--output-dir", str(root / "eval"), *extra]
+                    )
+                self.assertIn(message, error.getvalue())
 
     def test_an_excluded_workbook_needs_a_street_column(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -597,7 +626,7 @@ class EvalExtractTests(unittest.TestCase):
                     [
                         "--base-dev",
                         str(base),
-                        "--auto-streets",
+                        "--no-number",
                         "--exclude-streets-of",
                         str(earlier),
                         "--output-dir",
@@ -606,6 +635,22 @@ class EvalExtractTests(unittest.TestCase):
                 )
 
         self.assertIn("no ID_RUA column", error.getvalue())
+
+    def test_a_failing_random_draw_reports_the_step_and_sqlstate_only(self):
+        class OperationalError(Exception):
+            pass
+
+        connection = Mock()
+        connection.cursor.return_value.execute.side_effect = [
+            None,
+            OperationalError("HYT00", "[HYT00] timeout on server-name"),
+        ]
+
+        with self.assertRaises(eval_extract.ExtractError) as context:
+            eval_extract.sample_no_number_records(connection)
+
+        self.assertEqual(str(context.exception), "random pages: OperationalError HYT00")
+        self.assertNotIn("server-name", str(context.exception))
 
     def test_street_ids_must_be_numeric_and_unique(self):
         for value in ("20,20", "20;DROP", ""):

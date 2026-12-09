@@ -4,8 +4,10 @@ Automatic mode requires an unfiltered leading ID_RUA index, uses bounded key-ran
 seeks, and fetches at most 100 rows per selected street. Without --confirm-query
 nothing is queried. Prints counts only.
 
---no-number draws the records the application is for instead: usable records whose door
-label holds no digit. The rows of --base-dev are then not copied; they and the
+--no-number draws the records the application is for instead (docs/agents/
+application-plan.md): usable records whose door label holds no digit, taken from random
+pages of the table (TABLESAMPLE), so that every row has the same chance; a few per street
+at most. It takes no street options. The rows of --base-dev are not copied; they and the
 workbooks of --exclude-streets-of only keep their streets out of the draw.
 """
 
@@ -30,6 +32,9 @@ AUTO_DEV_STREETS = 50
 AUTO_HOLDOUT_STREETS = 10
 AUTO_TARGET_SEEKS = 300
 MAX_SOURCE_ROWS_PER_STREET = 100
+RANDOM_SAMPLE_ROWS = 2000  # rows asked of one random-page draw
+MAX_RANDOM_DRAWS = 6
+RANDOM_HOLDOUT_ROWS = 50
 TABLESAMPLE_ROWS = 2000
 QUERY_TIMEOUT_SECONDS = 30
 _COLUMNS = ["ID_RUA", "NOME_COMPLETO_PORTA", "LATITUDE", "LONGITUDE", "MANUAL_CATEGORY"]
@@ -247,12 +252,7 @@ def discover_indexed_streets(connection, *, excluded_ids, count, seed=0):
     return [str(street) for street in streets[:count]]
 
 
-def _street_rows(streets, *, query, rows_per_street, seed, counts, no_number=False):
-    wanted, skipped = (
-        (_no_number, "rows_with_a_number")
-        if no_number
-        else (_single_number, "rows_without_single_number")
-    )
+def _street_rows(streets, *, query, rows_per_street, seed, counts):
     frames = []
     for street in streets:
         try:
@@ -263,13 +263,95 @@ def _street_rows(streets, *, query, rows_per_street, seed, counts, no_number=Fal
         except Exception:
             counts["streets_failed"] = counts.get("streets_failed", 0) + 1
             continue
-        usable = rows[rows["NOME_COMPLETO_PORTA"].map(wanted)]
-        counts[skipped] += len(rows) - len(usable)
+        usable = rows[rows["NOME_COMPLETO_PORTA"].map(_single_number)]
+        counts["rows_without_single_number"] += len(rows) - len(usable)
         sample = usable.sample(n=min(rows_per_street, len(usable)), random_state=seed)
         frames.append(sample.assign(ID_RUA=street, MANUAL_CATEGORY=""))
     if not frames:
         return pd.DataFrame(columns=_COLUMNS)
     return pd.concat(frames, ignore_index=True)[_COLUMNS]
+
+
+def sample_no_number_records(
+    connection,
+    *,
+    dev_rows=MAX_DEV_ROWS,
+    holdout_rows=RANDOM_HOLDOUT_ROWS,
+    rows_per_street=5,
+    excluded_streets=frozenset(),
+    seed=0,
+):
+    """(dev, holdout, counts): records without a door number from random pages.
+
+    Each draw reads about RANDOM_SAMPLE_ROWS rows from random pages; the records without
+    a number are kept, at most `rows_per_street` of a street, and drawing stops when the
+    dev and holdout rows are found. Dev and holdout share no street, and neither holds a
+    street of `excluded_streets`. Counts hold no data."""
+    cursor = connection.cursor()
+    _execute(
+        cursor,
+        "session settings",
+        "SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW; "
+        "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;",
+    )
+    randomizer = random.Random(seed)
+    wanted = dev_rows + holdout_rows
+    by_street: dict[str, list[tuple[str, float, float]]] = {}
+    seen: set[tuple[str, str, float, float]] = set()
+    counts = {"random_draws": 0, "rows_sampled": 0, "rows_with_a_number": 0}
+    for draw in range(MAX_RANDOM_DRAWS):
+        _execute(
+            cursor,
+            "random pages",
+            f"""
+            SELECT p.ID_RUA, p.NOME_COMPLETO_PORTA, p.LAT, p.LON
+            FROM [GEO_DB].[SGM].[SGM_PORTA] AS p
+                TABLESAMPLE SYSTEM ({RANDOM_SAMPLE_ROWS} ROWS) REPEATABLE ({int(seed) * 1000 + draw})
+            WHERE p.ID_RUA IS NOT NULL {_STREET_FILTER}
+            """,
+        )
+        found = cursor.fetchall()
+        counts["random_draws"] += 1
+        counts["rows_sampled"] += len(found)
+        for street, label, latitude, longitude in found:
+            if not _no_number(label):
+                counts["rows_with_a_number"] += 1
+                continue
+            street = str(_street_number(street))
+            record = (
+                street,
+                "" if pd.isna(label) else str(label),
+                float(latitude),
+                float(longitude),
+            )
+            if street not in excluded_streets and record not in seen:
+                seen.add(record)
+                by_street.setdefault(street, []).append(record[1:])
+        if sum(min(len(rows), rows_per_street) for rows in by_street.values()) >= wanted:
+            break
+    streets = list(by_street)
+    randomizer.shuffle(streets)
+    dev: list[dict[str, object]] = []
+    holdout: list[dict[str, object]] = []
+    for street in streets:
+        picked = randomizer.sample(by_street[street], min(rows_per_street, len(by_street[street])))
+        target = dev if len(dev) < dev_rows else holdout
+        for label, latitude, longitude in picked:
+            target.append(
+                {
+                    "ID_RUA": street,
+                    "NOME_COMPLETO_PORTA": label,
+                    "LATITUDE": latitude,
+                    "LONGITUDE": longitude,
+                    "MANUAL_CATEGORY": "",
+                }
+            )
+    counts["streets_with_a_record"] = len(streets)
+    return (
+        pd.DataFrame(dev[:dev_rows], columns=_COLUMNS),
+        pd.DataFrame(holdout[:holdout_rows], columns=_COLUMNS),
+        counts,
+    )
 
 
 def build_workbooks(
@@ -280,7 +362,6 @@ def build_workbooks(
     query,
     rows_per_street=5,
     seed=0,
-    no_number=False,
 ):
     if set(dev_streets) & set(holdout_streets):
         raise ValueError("dev and holdout streets must not overlap")
@@ -291,19 +372,9 @@ def build_workbooks(
     if "MANUAL_CATEGORY" not in base:
         base["MANUAL_CATEGORY"] = ""
     base = base[_COLUMNS]
-    if no_number:
-        base = base.iloc[0:0]  # the earlier rows have numbers; only their streets matter
-    counts = {
-        "streets_without_rows": 0,
-        "rows_with_a_number" if no_number else "rows_without_single_number": 0,
-    }
+    counts = {"streets_without_rows": 0, "rows_without_single_number": 0}
     new_dev = _street_rows(
-        dev_streets,
-        query=query,
-        rows_per_street=rows_per_street,
-        seed=seed,
-        counts=counts,
-        no_number=no_number,
+        dev_streets, query=query, rows_per_street=rows_per_street, seed=seed, counts=counts
     )
     keys = ["NOME_COMPLETO_PORTA", "LATITUDE", "LONGITUDE"]
     known = set(map(tuple, base[keys].astype(str).to_numpy()))
@@ -311,12 +382,7 @@ def build_workbooks(
     counts["rows_already_in_base"] = int(duplicate.sum())
     dev = pd.concat([base, new_dev[~duplicate]], ignore_index=True).head(MAX_DEV_ROWS)
     holdout = _street_rows(
-        holdout_streets,
-        query=query,
-        rows_per_street=rows_per_street,
-        seed=seed,
-        counts=counts,
-        no_number=no_number,
+        holdout_streets, query=query, rows_per_street=rows_per_street, seed=seed, counts=counts
     ).head(MAX_HOLDOUT_ROWS)
     return dev, holdout, counts
 
@@ -324,7 +390,7 @@ def build_workbooks(
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-dev", type=Path, required=True)
-    street_mode = parser.add_mutually_exclusive_group(required=True)
+    street_mode = parser.add_mutually_exclusive_group()
     street_mode.add_argument("--dev-streets", type=_street_ids)
     street_mode.add_argument("--auto-streets", action="store_true")
     parser.add_argument("--holdout-streets", type=_street_ids)
@@ -335,7 +401,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--no-number",
         action="store_true",
-        help="draw usable records whose door label holds no digit, not rows with a number",
+        help="draw usable records whose door label holds no digit, from random pages",
     )
     parser.add_argument(
         "--exclude-streets-of",
@@ -343,16 +409,27 @@ def main(argv=None) -> int:
         action="append",
         default=[],
         metavar="WORKBOOK",
-        help="an earlier workbook whose streets are not drawn again; may be repeated",
+        help="with --no-number: an earlier workbook whose streets are not drawn again",
     )
     args = parser.parse_args(argv)
+    if args.no_number:
+        if args.dev_streets is not None or args.auto_streets or args.holdout_streets is not None:
+            parser.error("--no-number draws from random pages and takes no street options")
+    elif args.exclude_streets_of:
+        parser.error("--exclude-streets-of is used with --no-number only")
+    elif args.dev_streets is None and not args.auto_streets:
+        parser.error("one of --dev-streets, --auto-streets or --no-number is required")
     if not 1 <= args.rows_per_street <= 20:
         parser.error("--rows-per-street must be between 1 and 20")
     if args.auto_streets and args.holdout_streets is not None:
         parser.error("--holdout-streets is not used with --auto-streets")
-    if not args.auto_streets and args.holdout_streets is None:
+    if not args.no_number and not args.auto_streets and args.holdout_streets is None:
         parser.error("--holdout-streets is required with --dev-streets")
-    if not args.auto_streets and len(args.dev_streets) + len(args.holdout_streets) > MAX_STREETS:
+    if (
+        not args.no_number
+        and not args.auto_streets
+        and len(args.dev_streets) + len(args.holdout_streets) > MAX_STREETS
+    ):
         parser.error(f"at most {MAX_STREETS} streets in total")
     try:
         output_dir = _outside_repository(args.output_dir)
@@ -366,6 +443,25 @@ def main(argv=None) -> int:
             raise ValueError("an --exclude-streets-of workbook has no ID_RUA column")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+    if not args.confirm_query and args.no_number:
+        print(
+            json.dumps(
+                {
+                    "base_dev_rows": len(base),
+                    "street_selection": "random_pages",
+                    "records": "without_a_number",
+                    "earlier_workbooks": 1 + len(earlier),
+                    "rows_per_random_draw": RANDOM_SAMPLE_ROWS,
+                    "max_random_draws": MAX_RANDOM_DRAWS,
+                    "dev_rows_wanted": MAX_DEV_ROWS,
+                    "holdout_rows_wanted": RANDOM_HOLDOUT_ROWS,
+                    "max_new_rows_per_street": args.rows_per_street,
+                    "confirmation_required": True,
+                },
+                indent=2,
+            )
+        )
+        return 0
     if not args.confirm_query:
         dev_street_count = AUTO_DEV_STREETS if args.auto_streets else len(args.dev_streets)
         holdout_street_count = (
@@ -384,8 +480,6 @@ def main(argv=None) -> int:
                     "max_rows_per_selected_street": MAX_SOURCE_ROWS_PER_STREET,
                     "queries": dev_street_count + holdout_street_count,
                     "max_new_rows_per_street": args.rows_per_street,
-                    "records": "without_a_number" if args.no_number else "with_one_number",
-                    "earlier_workbooks": 1 + len(earlier),
                     "confirmation_required": True,
                 },
                 indent=2,
@@ -394,16 +488,43 @@ def main(argv=None) -> int:
         return 0
     config = Config()
     connection = None
+    if args.no_number:
+        try:
+            connection = connect_sqlserver(config, timeout=QUERY_TIMEOUT_SECONDS)
+            dev, holdout, counts = sample_no_number_records(
+                connection,
+                rows_per_street=args.rows_per_street,
+                excluded_streets={
+                    str(_street_number(value))
+                    for frame in (base, *earlier)
+                    for value in frame["ID_RUA"].dropna()
+                },
+                seed=args.seed,
+            )
+        except ExtractError as exc:
+            parser.error(f"source selection failed: {exc}")
+        except Exception as exc:
+            parser.error(f"source selection failed ({describe_error(exc)})")
+        finally:
+            if connection is not None:
+                connection.close()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        dev.to_excel(output_dir / "dev.xlsx", index=False)
+        holdout.to_excel(output_dir / "holdout.xlsx", index=False)
+        print(
+            json.dumps(
+                {"dev_rows": len(dev), "base_dev_rows": len(base), "holdout_rows": len(holdout)}
+                | counts,
+                indent=2,
+            )
+        )
+        return 0
     try:
         dev_streets = args.dev_streets
         holdout_streets = args.holdout_streets
         connection = connect_sqlserver(config, timeout=QUERY_TIMEOUT_SECONDS)
         if args.auto_streets:
-            base_streets = {
-                str(_street_number(value))
-                for frame in (base, *earlier)
-                for value in frame["ID_RUA"].dropna()
-            }
+            base_streets = {str(_street_number(value)) for value in base["ID_RUA"].dropna()}
             selected = discover_indexed_streets(
                 connection,
                 excluded_ids=base_streets,
@@ -412,14 +533,6 @@ def main(argv=None) -> int:
             )
             dev_streets = selected[:AUTO_DEV_STREETS]
             holdout_streets = selected[AUTO_DEV_STREETS:]
-        else:
-            used = {
-                str(_street_number(value))
-                for frame in earlier
-                for value in frame["ID_RUA"].dropna()
-            }
-            if used & {*dev_streets, *holdout_streets}:
-                raise ExtractError("a selected street is a street of an earlier workbook")
         dev, holdout, counts = build_workbooks(
             base_dev=base,
             dev_streets=dev_streets,
@@ -433,7 +546,6 @@ def main(argv=None) -> int:
             ),
             rows_per_street=args.rows_per_street,
             seed=args.seed,
-            no_number=args.no_number,
         )
     except ExtractError as exc:
         parser.error(f"source selection failed: {exc}")

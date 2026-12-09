@@ -18,12 +18,12 @@ neighbours, counts as an answer; every other record gets no number.
 |---|---|---|
 | Confirmation on 169 rows with known numbers, streets never used before | 60 counted answers (35.5% of records), 11 wrong (18.3%); the agreed bar was at most 20% wrong and at least 25% answered, so it is met, by one answer | confirmation score, 2026-12-09 |
 | Uncertainty | with 60 answers the true wrong share could be near 10% or near 30% | Wilson interval, 11 of 60 |
-| Size of the job, from a sample of 20 street-ID ranges on 402 | table about 10.0 million rows; about 5.0 million usable (coordinates, status not `Sinónimo`/`Apagado`); about 2.06 million of those have no digit in the door label | `count_coordinate_only.py` v2 |
-| Precision level (`NIVEL_PRECISAO`) | no-number rows are 46% level 1, 50% level 2; the 169 test rows were 60% and 35%. Weighted to the real mix: about 33% answered, 15 to 17% wrong | v3 and `score_by_level.py` |
+| Size of the job, from 10 independent random-page samples (20,234 rows) on 402 | table 9,995,083 rows; 56% usable (coordinates, status not `Sinónimo`/`Apagado`); **11.3% of all rows, 20% of the usable ones, have no digit in the door label: about 1.13 million records** (between-sample spread 0.5 points, so about 1.10 to 1.16 million) | `random_rows.py` |
+| Precision level (`NIVEL_PRECISAO`) | no-number rows are 77% level 1, 21% level 2, 1% level 3, under 1% levels 4 and 5; the numbered rows are 68% and 29%; the 169 test rows were 60% and 35%. Weighted to the no-number mix: about 39% answered, about 19% of counted answers wrong (level 1: 9 of 44 wrong, level 2: 1 of 15; far too few to tell them apart) | `random_rows.py` and `score_by_level.py` |
 | Cost per record | 153 thousand gateway input tokens, 8.7 gateway calls, 7.3 Street View images (EUR 0.047), one road map, two aerial photographs | confirmation run |
 | Cost per counted answer | 432 thousand input tokens and EUR 0.13 Street View | same, divided by 60 |
-| At 2.06 million records | about 317 billion input tokens, 18 million calls, EUR 97 thousand Street View, about 730 thousand counted answers | scaled |
-| Time | about 40 seconds per record, one record at a time: 2.06 million records would take about 2.6 years in one process, 3 weeks in 50 | confirmation run, scaled |
+| At 1.13 million records | about 173 billion input tokens, 9.8 million calls, EUR 53 thousand Street View, about 440 thousand counted answers (39%) | scaled |
+| Time | about 40 seconds per record, one record at a time: 1.13 million records would take about 1.4 years in one process, 10 days in 50 | confirmation run, scaled |
 
 What none of this shows:
 
@@ -32,7 +32,7 @@ What none of this shows:
    level does not show (new buildings, rural roads, other pin sources).
 2. **Price.** The gateway's Core-tier price per million input tokens is not known (the
    cost estimator failed on 2026-12-09, left for later). Every USD 1 per million costs
-   about USD 317 thousand at full scale.
+   about USD 173 thousand at full scale.
 3. **What an answer is worth.** Whether EUR 0.13 of Street View plus the token cost per
    counted answer, with about 1 in 6 wrong, is acceptable is a business judgement.
 
@@ -89,14 +89,9 @@ and how often a counted answer matches what the user reads on the street.
 
 ### WP1: select records that have no number
 
-`core.eval_extract` gains a mode that draws records with coordinates, a usable status
-and no door number: a label with no digit, as `count_coordinate_only.py` counts them (the
-parser must find no number in it). Same bounded seeks, same sampling of streets from the
-index histogram, same exclusion of streets already used (`--base-dev` of every earlier
-workbook, so no street of an earlier test is reused). Up to 5 records per
-street, 200 in all. The output workbook has `ID_RUA`, `NOME_COMPLETO_PORTA`, `LATITUDE`,
-`LONGITUDE`, as now. Count-only preview and `--confirm-query`, as now. Tests with a fake
-cursor.
+`core.eval_extract --no-number` draws records with coordinates, a usable status and no
+door number (a label with no digit, or empty). Reworked on 2026-12-09, see below: the
+draw is from random pages of the table, not street by street.
 
 ### WP2: the sheet the user reads blind
 
@@ -132,6 +127,45 @@ agreement with the registry: the user and the model make the same mistakes where
 is ambiguous. A gate on agreement with the user must therefore be higher than the
 registry bar's 80% right to be as strict: 80% plus 9 points is about 90%.
 
+### Extract result (2026-12-09): too few rows from a street-by-street draw
+
+`eval_extract --no-number --seed 5` on 402 gave 55 rows in `dev.xlsx` and 16 in
+`holdout.xlsx`, not the 150 to 200 expected: of 754 usable rows read (the first 100 of
+each of 60 streets) 71 had no number. The pilot is not run on those 55 rows: about 20
+counted answers would give a gate result accurate to only about 15 points.
+
+The first size estimate (2.06 million) was wrong. Its 20 evenly spaced seeks on the
+street-id range fell mostly into one gap and read the same 2,000 rows 13 times; its
+shares came from about 8 distinct areas (11% to 55% without a number). 10 independent
+random-page samples (`random_rows.py`) give the real figures, in "Where we stand".
+They also show that the no-number records are scattered, not grouped: 2,197 distinct
+streets among 2,284 sampled no-number rows, at most 5 per street; and that rows
+of one page are not grouped by it (between-sample spread 0.5 points, under the 0.7
+points chance alone would give). A random-page draw is therefore a random sample of the
+records, which the street-by-street draw is not (it favours tiny streets).
+
+WP1 is reworked accordingly: see "Reworked WP1".
+
+### Reworked WP1 (2026-12-09)
+
+`eval_extract --no-number` replaces the street options. It reads up to 6 random-page
+draws (`TABLESAMPLE SYSTEM (2000 ROWS) REPEATABLE (seed * 1000 + n)`, read-uncommitted,
+lock timeout 5 s, 30 s query timeout, the usual `_STREET_FILTER` of coordinates and
+status), keeps the records without a number, at most `--rows-per-street` (default 5; use
+1 or 2 for the pilot) of a street, and stops when 200 dev and 50 holdout rows are found.
+Dev and holdout share no street. The streets of `--base-dev` (not copied) and of every
+`--exclude-streets-of` workbook are left out. Repeated draws of the same row count once.
+Output is counts only: `dev_rows`, `holdout_rows`, `random_draws`, `rows_sampled`,
+`rows_with_a_number`, `streets_with_a_record`. One draw yields about 220 records without
+a number (11.3% of the rows), from about as many streets, so one or two draws are
+enough. Without `--confirm-query` it prints the plan of the draw and queries nothing.
+
+Extract run on 402 (2026-12-09, `--no-number --rows-per-street 2 --seed 6`, four earlier
+workbooks excluded, output `n6`): 200 dev rows and 50 holdout rows from one draw. The draw
+read 1,254 usable rows, 983 with a number and 271 without (21.6%, in line with the 20%
+of the size estimate), on 264 streets. The 55 rows of the earlier street-by-street
+extract (`n5`) are discarded.
+
 ### Run (user's go)
 
 Run `core.street_agent run` on the 200 records, model, settings and code as frozen in the
@@ -157,14 +191,7 @@ If the gate fails, stop and report. Do not tune on the pilot rows.
 
 ### Built (2026-12-09): WP1 and WP2
 
-- WP1: `core.eval_extract --no-number` draws usable records whose door label holds no
-  digit (an empty label counts), up to `--rows-per-street` per street, 200 in `dev.xlsx`.
-  The rows of `--base-dev` are not copied in this mode. Their streets, and those of every
-  workbook given with `--exclude-streets-of` (repeatable), are kept out of the draw; with
-  explicit `--dev-streets` a selected street of an earlier workbook is refused. The
-  preview and the counts say which kind of record is drawn (`records`,
-  `earlier_workbooks`, `rows_with_a_number`). A holdout of up to 10 further streets is
-  written as before and is a reserve of no-number records.
+- WP1: see "Reworked WP1".
 - WP2: `scripts/blind_test.py pilot-sheet WORKBOOK ANSWERS --output SHEET` and
   `compare PERSON_SHEET ANSWERS`. `compare` needs no workbook. Its `pilot_gate` holds the
   two shares of the gate, whether the answered share meets it, and the agreement band
