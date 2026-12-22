@@ -2,10 +2,10 @@
 
 Created: 2026-12-22. Audience: the user, who decides and runs the paid steps, and a coding
 agent that later builds the small code in "Built first". Follows WP5 in
-`docs/agents/application-plan.md` and the driver `core/street_driver.py`. **Draft: nothing
-here is agreed until the user says so.** Decisions that are the user's are marked
-**Decision**. No paid or live call is made by whoever writes or builds this; the user runs
-the arms, each on their own go.
+`docs/agents/application-plan.md` and the driver `core/street_driver.py`. **Status: T1 to
+T7 are decided (the user, 2026-12-22); T8 is open.** Decisions that are the user's are
+marked **Decision**. No paid or live call is made by whoever writes or builds this; the
+user runs the arms, each on their own go, and A5 on its own go after A4.
 
 ## The question
 
@@ -167,7 +167,7 @@ refused key or quota); from the process list, the memory of one worker. Per arm 
 records per hour, and whether the counted share is in the confirmation's range (a loose
 check for gross breakage only: 12 to 96 rows say nothing about accuracy).
 
-## Rules, fixed before any arm runs (the user may change them before A1)
+## Rules, fixed before any arm runs (accepted by the user, 2026-12-22; they may still change before A1)
 
 An arm **passes** when all hold:
 
@@ -187,7 +187,7 @@ tuned on these rows. The result is "measured up to N\*"; it is not extrapolated:
 that bites at 40 workers is invisible at 16, so the 50-worker figure of the application
 plan stays unproven until an arm at that size has passed.
 
-**Spend ceiling (proposed; the figure is the user's):** the trial stops when its tokens,
+**Spend ceiling (accepted by the user, 2026-12-22):** the trial stops when its tokens,
 costed at the list price, reach **$30**. The meter cannot be used, so after each arm the
 dollars are worked out from `merge` of every arm run so far: tokens read from the cache
 x $0.10, written x $2.50, uncached x $2.00, output (`gateway_output_tokens` in
@@ -216,11 +216,11 @@ and this rule stops the ramp before A4. A small addition could print the estimat
 |---|---|---|
 | T1 | Build the two additions before the trial | Done, 2026-12-22. |
 | T2 | Ask the gateway's owners about rate limits | Settled 2026-12-22: the user says the only limit is the $200 budget. |
-| T3 | Rows: the confirmation sheet, reused, with nothing scored | Yes. It spares the reserves. |
-| T4 | The rules above (1.25 times, 15%, 0.7, A1 and A6 brackets) | Change them now or accept them. |
-| T5 | Arms up to A4 (8 workers) first, A5 on its own go | Yes, given the memory of this PC. |
-| T6 | Run here, under `nice` | Yes for A1 to A4. A5 and a second trial need a closer look at memory. |
-| T7 | The spend ceiling, $30 at list price, worked out from `merge` | Yes: expected $14 to $24, so it leaves room and stops a cache that does not work. |
+| T3 | Rows: the confirmation sheet, reused, with nothing scored | **Accepted 2026-12-22.** It spares the reserves. |
+| T4 | The rules above (1.25 times, 15%, 0.7, A1 and A6 brackets) | **Accepted 2026-12-22.** |
+| T5 | Arms up to A4 (8 workers) first, A5 on its own go | **Accepted 2026-12-22**, given the memory of this PC. |
+| T6 | Run here, under `nice` | **Accepted 2026-12-22** for A1 to A4. A5 and a second trial need a closer look at memory. |
+| T7 | The spend ceiling, $30 at list price, worked out from `merge` | **Accepted 2026-12-22.** Expected $14 to $24, so it leaves room and stops a cache that does not work. |
 | T8 | One call to read the gateway's cost header, to see whether it prices the model | Yes, before A1; about a tenth of a cent, and it answers D1. |
 
 ## After the trial
