@@ -8,6 +8,8 @@ pin, never the registry number. `score` compares the filled sheet with the regis
 (docs/agents/application-plan.md, phase 1): `pilot-sheet` writes the sheet of the
 records the model gave a confident number for, without the number; `compare` sets the
 person's filled sheet against the model's answers. Neither side is the truth there.
+`pilot-sheet --uncounted K` adds K records the model did not answer, drawn at random, so
+that `compare` can say how many of those a person reads (the retest of that plan).
 On 402:
     %USERPROFILE%\\py311\\python.exe scripts\\blind_test.py sheet C:\\dnd\\eval\\n3\\dev.xlsx
         --output C:\\dnd\\eval\\blind-sheet.xlsx
@@ -85,6 +87,11 @@ PILOT_ANSWERED_SHARE = 0.25
 # the two make the same mistakes (the baseline on run B), so 80% right becomes about 90%.
 PILOT_AGREEMENT_SHARE = 0.90
 PILOT_AGREEMENT_UNCLEAR_SHARE = 0.85
+# The retest of docs/agents/application-plan.md (decision R2, fixed before its run): with
+# the answered share under the bar and the share of records a person reads at least as
+# high, the model misses numbers a person reads when it answers under this part of them.
+RETEST_MISSES_BELOW = 0.5
+Z95 = 1.96
 INSTRUCTIONS = (
     "Open each MAP link and find the door number as you normally would.",
     "Do not look the record up anywhere else: the point is to work from the pin alone.",
@@ -337,18 +344,28 @@ def _confident(filled: list[dict[str, str]]) -> dict[str, str | None]:
 
 
 def choose_counted(
-    dataframe: pd.DataFrame, model: list[dict[str, str]], *, seed: int
+    dataframe: pd.DataFrame, model: list[dict[str, str]], *, seed: int, uncounted: int = 0
 ) -> tuple[list[dict[str, object]], dict[str, int]]:
-    """The records the model gave a confident number for, in shuffled order. Records
-    need no registry number; the sheet written from them never shows the model's."""
+    """The records the model gave a confident number for, in shuffled order, and
+    `uncounted` of the others drawn at random (the retest, which needs to know what a
+    person reads where the model did not answer). Records need no registry number; the
+    sheet written from them never shows the model's."""
     cases = {str(row["case"]): row for row in _cases(dataframe)}
     confident = _confident(model)
     unknown = [case for case in confident if case not in cases]
     if unknown:
         raise ValueError(f"{len(unknown)} answer ids are not rows of this workbook")
-    chosen = [cases[case] for case in sorted(confident) if confident[case] is not None]
+    counted = sorted(case for case in confident if confident[case] is not None)
+    others = sorted(case for case in confident if confident[case] is None)
+    if uncounted > len(others):
+        raise ValueError(f"--uncounted asks for {uncounted}, but only {len(others)} records")
+    drawn = random.Random(seed + 1).sample(others, uncounted) if uncounted else []
+    chosen = [cases[case] for case in counted + drawn]
     random.Random(seed).shuffle(chosen)
-    return chosen, {"records_in_answers": len(confident), "counted_answers": len(chosen)}
+    result = {"records_in_answers": len(confident), "counted_answers": len(counted)}
+    if uncounted:
+        result |= {"uncounted_in_answers": len(others), "uncounted_sampled": len(drawn)}
+    return chosen, result
 
 
 def agreement_band(agreement: float | None) -> str:
@@ -358,6 +375,93 @@ def agreement_band(agreement: float | None) -> str:
     if agreement >= PILOT_AGREEMENT_SHARE:
         return "pass"
     return "unclear" if agreement >= PILOT_AGREEMENT_UNCLEAR_SHARE else "fail"
+
+
+def _wilson(successes: int, total: int) -> tuple[float, float]:
+    """The 95% Wilson interval of a share."""
+    share = successes / total
+    centre = (share + Z95**2 / (2 * total)) / (1 + Z95**2 / total)
+    spread = Z95 * (share * (1 - share) / total + Z95**2 / (4 * total**2)) ** 0.5
+    spread /= 1 + Z95**2 / total
+    return max(0.0, centre - spread), min(1.0, centre + spread)
+
+
+def _retest(
+    records: int,
+    counted: int,
+    on_sheet: int,
+    read_confidently: int,
+    reading: Counter[str],
+    agreement: float | None,
+) -> dict[str, object]:
+    """What the person read in the random sample of uncounted records, scaled to all of
+    them, set against the share answered (decision R2 of the retest in
+    docs/agents/application-plan.md). Counted answers not on the sheet are scaled from
+    those that are."""
+    sampled = sum(reading.values())
+    uncounted = records - counted
+    low, high = _wilson(reading["confident_number"], sampled)
+    counted_readable = counted * read_confidently / on_sheet if on_sheet else 0.0
+
+    def readable(share: float) -> float:
+        return (counted_readable + uncounted * share) / records
+
+    answered = counted / records
+    estimate, lowest, highest = (
+        readable(reading["confident_number"] / sampled),
+        readable(low),
+        readable(high),
+    )
+    ratio = answered / estimate if estimate else None
+    ratio_low = answered / highest if highest else None
+    ratio_high = answered / lowest if lowest else None
+    if answered >= PILOT_ANSWERED_SHARE:
+        met = agreement is not None and agreement >= PILOT_AGREEMENT_SHARE
+        verdict = "bar_met" if met else "the_user_decides"
+    elif estimate < PILOT_ANSWERED_SHARE:
+        verdict = "bar_out_of_reach_for_these_records"
+    elif ratio is not None and ratio < RETEST_MISSES_BELOW:
+        verdict = "model_misses_numbers_a_person_reads"
+    else:
+        verdict = "the_user_decides"
+    uncertain = answered < PILOT_ANSWERED_SHARE and (
+        lowest < PILOT_ANSWERED_SHARE < highest
+        or (
+            ratio_low is not None
+            and (ratio_high is None or ratio_low < RETEST_MISSES_BELOW < ratio_high)
+        )
+    )
+
+    def interval(
+        point: float | None, bottom: float | None, top: float | None
+    ) -> dict[str, float | None]:
+        return {
+            name: None if value is None else round(value, 3)
+            for name, value in (("estimate", point), ("low", bottom), ("high", top))
+        }
+
+    return {
+        "uncounted_records": uncounted,
+        "uncounted_sampled": sampled,
+        "person_reading_of_the_sample": {
+            name: reading[name]
+            for name in (
+                "confident_number",
+                "guess",
+                "cannot_tell",
+                "no_number",
+                "blank_or_unclear",
+            )
+        },
+        "person_confident_share_of_uncounted": interval(
+            reading["confident_number"] / sampled, low, high
+        ),
+        "readable_share_of_all_records": interval(estimate, lowest, highest),
+        "counted_share_over_readable_share": interval(ratio, ratio_low, ratio_high),
+        "counted_answers_not_on_the_sheet": counted - on_sheet,
+        "reading": verdict,
+        "reading_is_uncertain": uncertain,
+    }
 
 
 def compare(person: list[dict[str, str]], model: list[dict[str, str]]) -> dict[str, object]:
@@ -377,10 +481,17 @@ def compare(person: list[dict[str, str]], model: list[dict[str, str]]) -> dict[s
     outcomes: list[str] = []
     by_evidence: dict[str, list[str]] = {}
     on_sheet = 0
+    uncounted_reading: Counter[str] = Counter()
     for row in person:
         case = row["ID"]
         if case not in counted:
             kinds["not_a_counted_answer"] += 1
+            kind, number = _answer(row.get("NUMBER", ""))
+            if kind == "number" and number is not None:
+                confident = _choice(row.get("SURE", ""), SURE) in CONFIDENT
+                uncounted_reading["confident_number" if confident else "guess"] += 1
+            else:
+                uncounted_reading["blank_or_unclear" if kind in ("blank", "unclear") else kind] += 1
             continue
         on_sheet += 1
         kind, number = _answer(row.get("NUMBER", ""))
@@ -397,6 +508,11 @@ def compare(person: list[dict[str, str]], model: list[dict[str, str]]) -> dict[s
     records = len(model)
     answered_share = len(counted) / records if records else 0.0
     agreement = outcomes.count("agree") / len(outcomes) if outcomes else None
+    retest = (
+        _retest(records, len(counted), on_sheet, len(outcomes), uncounted_reading, agreement)
+        if uncounted_reading
+        else None
+    )
     return {
         "records_in_model_answers": records,
         "counted_answers": len(counted),
@@ -423,6 +539,7 @@ def compare(person: list[dict[str, str]], model: list[dict[str, str]]) -> dict[s
             "agreement_unclear_from": PILOT_AGREEMENT_UNCLEAR_SHARE,
             "agreement_band": agreement_band(agreement),
         },
+        "retest": retest,
     }
 
 
@@ -518,6 +635,12 @@ def main(argv=None) -> int:
     pilot.add_argument("model", type=Path, help="the model's answers")
     pilot.add_argument("--output", type=Path, required=True)
     pilot.add_argument("--seed", type=int, default=SEED)
+    pilot.add_argument(
+        "--uncounted",
+        type=int,
+        default=0,
+        help="also this many records without a counted answer, drawn at random",
+    )
     comparing = commands.add_parser("compare", help="the person's reading against the model's")
     comparing.add_argument("person", type=Path, help="the person's filled pilot sheet")
     comparing.add_argument("model", type=Path, help="the model's answers")
@@ -533,7 +656,11 @@ def main(argv=None) -> int:
             return 0
         dataframe = read_excel_any(args.workbook)
         if args.command == "pilot-sheet":
-            chosen, result = choose_counted(dataframe, read_sheet(args.model), seed=args.seed)
+            if args.uncounted < 0:
+                parser.error("--uncounted must not be negative")
+            chosen, result = choose_counted(
+                dataframe, read_sheet(args.model), seed=args.seed, uncounted=args.uncounted
+            )
             if not chosen:
                 parser.error("the model gave no counted answer")
             write_sheet(chosen, args.output)

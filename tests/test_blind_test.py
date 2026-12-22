@@ -2,6 +2,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -442,6 +443,111 @@ class BlindTestTests(unittest.TestCase):
         self.assertFalse(result["pilot_gate"]["agreement_share_meets_gate"])
         self.assertEqual(result["pilot_gate"]["agreement_band"], "no_confident_reading")
         self.assertEqual(result["person_confident_share_of_counted_on_the_sheet"], 0.0)
+
+    def test_pilot_sheet_can_add_records_the_model_did_not_answer(self):
+        model = self.write_model(self.model_answers())
+        first, second = self.root / "first.xlsx", self.root / "second.xlsx"
+
+        code, output, errors = self.run_main(
+            "pilot-sheet", self.workbook, model, "--output", first, "--uncounted", 3
+        )
+        self.run_main("pilot-sheet", self.workbook, model, "--output", second, "--uncounted", 3)
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(
+            json.loads(output),
+            {
+                "records_in_answers": 12,
+                "counted_answers": 6,
+                "uncounted_in_answers": 6,
+                "uncounted_sampled": 3,
+            },
+        )
+        ids = {row["ID"] for row in load().read_sheet(first)}
+        counted = {f"c{n:04d}" for n in range(4, 10)}
+        others = {f"c{n:04d}" for n in range(10, 16)}
+        self.assertTrue(counted <= ids)
+        self.assertEqual(len(ids & others), 3)
+        self.assertEqual(len(ids), 9)
+        self.assertEqual(ids, {row["ID"] for row in load().read_sheet(second)})
+        code, _, errors = self.run_main(
+            "pilot-sheet", self.workbook, model, "--output", self.root / "x.xlsx", "--uncounted", 7
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("only 6 records", errors)
+
+    def test_compare_scales_the_uncounted_sample_to_what_a_person_reads_in_all_records(self):
+        model = self.write_model(self.model_answers())
+        self.make_sheet()
+        agreeing = {  # the person's reading of the six counted records, equal to the model's
+            f"c{n:04d}": (self.model_answers()[f"c{n:04d}"][:2] + ("", "")) for n in range(4, 10)
+        }
+        agreeing["c0010"] = ("4997", "sure", "", "")  # an uncounted record the person reads
+        agreeing["c0011"] = ("?", "", "", "")
+        agreeing["c0012"] = ("none", "", "", "")
+        agreeing["c0014"] = ("12", "guess", "", "")
+        agreeing["c0015"] = ("4999", "fairly", "", "")  # c0013 stays blank
+        self.fill(agreeing)
+
+        code, output, errors = self.run_main("compare", self.sheet, model)
+
+        self.assertEqual(code, 0, errors)
+        for secret in ("499", "41.0", "-8.0"):
+            self.assertNotIn(secret, output)
+        retest = json.loads(output)["retest"]
+        self.assertEqual((retest["uncounted_records"], retest["uncounted_sampled"]), (6, 6))
+        self.assertEqual(
+            retest["person_reading_of_the_sample"],
+            {
+                "confident_number": 2,
+                "guess": 1,
+                "cannot_tell": 1,
+                "no_number": 1,
+                "blank_or_unclear": 1,
+            },
+        )
+        self.assertEqual(retest["person_confident_share_of_uncounted"]["estimate"], 0.333)
+        # six counted records read, and a third of the six others: 8 of 12
+        readable = retest["readable_share_of_all_records"]
+        self.assertEqual(readable["estimate"], 0.667)
+        self.assertAlmostEqual(readable["low"], 0.548, places=3)
+        self.assertAlmostEqual(readable["high"], 0.85, places=3)
+        self.assertEqual(retest["counted_share_over_readable_share"]["estimate"], 0.75)
+        self.assertEqual(retest["counted_answers_not_on_the_sheet"], 0)
+        self.assertEqual(retest["reading"], "bar_met")
+
+    def test_compare_has_no_retest_block_for_a_sheet_of_counted_answers_only(self):
+        model = self.write_model(self.model_answers())
+        pilot = self.root / "pilot.xlsx"
+        self.run_main("pilot-sheet", self.workbook, model, "--output", pilot)
+
+        code, output, errors = self.run_main("compare", pilot, model)
+
+        self.assertEqual(code, 0, errors)
+        self.assertIsNone(json.loads(output)["retest"])
+
+    def test_the_retest_reading_follows_the_rule_fixed_before_the_run(self):
+        retest = load()._retest
+
+        def reading(records, counted, confident, uncounted_confident, agreement=0.95, sampled=60):
+            sample = Counter(
+                confident_number=uncounted_confident, cannot_tell=sampled - uncounted_confident
+            )
+            return retest(records, counted, counted, confident, sample, agreement)
+
+        # 20 of 200 answered and a person reads 3 of 60 others: out of reach for these records
+        self.assertEqual(reading(200, 20, 17, 3)["reading"], "bar_out_of_reach_for_these_records")
+        # the same answers while a person reads half of the others: the model misses numbers
+        self.assertEqual(reading(200, 20, 17, 30)["reading"], "model_misses_numbers_a_person_reads")
+        # 40 answered and the readable share only a little higher: the user decides
+        self.assertEqual(reading(200, 40, 36, 6)["reading"], "the_user_decides")
+        # at the bar: met with 90% agreement or more, else the user decides
+        self.assertEqual(reading(200, 60, 55, 6, agreement=0.95)["reading"], "bar_met")
+        self.assertEqual(reading(200, 60, 55, 6, agreement=0.8)["reading"], "the_user_decides")
+        self.assertEqual(reading(200, 60, 55, 6, agreement=None)["reading"], "the_user_decides")
+        # an interval that crosses a threshold is flagged
+        self.assertTrue(reading(200, 20, 17, 8)["reading_is_uncertain"])
+        self.assertFalse(reading(200, 20, 17, 0)["reading_is_uncertain"])
 
     def test_compare_refuses_ids_it_cannot_match_or_that_repeat(self):
         model = self.write_model(self.model_answers())
