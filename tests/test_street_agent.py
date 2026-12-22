@@ -1,5 +1,6 @@
 import base64
 import importlib.util
+import itertools
 import json
 import os
 import tempfile
@@ -610,6 +611,71 @@ class StreetAgentTests(unittest.TestCase):
 
         self.assertNotIn("input_tokens_by_cache", summary)
         self.assertEqual(summary["paid_requests"]["gateway_input_tokens"], 300)
+
+    def ticking_clock(self):
+        """A clock that moves one second at every reading, so that each timed request
+        measures exactly one second."""
+        ticks = itertools.count()
+        return mock.patch.object(agent, "_monotonic", side_effect=lambda: float(next(ticks)))
+
+    def test_the_ledger_keeps_the_time_spent_waiting_for_each_service(self):
+        gateway = Gateway(
+            step(),
+            step(panorama="b", aim="map_point", map_x=1000, map_y=500, fov=5, pitch=80),
+            answer("4807"),
+        )
+
+        with self.ticking_clock():
+            self.work(gateway, geocode=True)
+
+        ledger = self.store.ledger
+        self.assertEqual(ledger["gateway_calls"], 3)
+        self.assertEqual(ledger["gateway_wait_ms"], 3000)
+        self.assertEqual(ledger["street_view_images"], 2)
+        self.assertEqual(ledger["street_view_images_wait_ms"], 2000)
+        self.assertEqual(ledger["google_road_maps_wait_ms"], 1000)
+        self.assertEqual(ledger["aerial_maps_wait_ms"], 2000)
+
+    def test_a_request_that_fails_still_counts_its_wait_and_a_held_picture_none(self):
+        store = agent.Store(self.root / "out")
+
+        def failing():
+            raise agent.AgentError("aerial photographs: ConnectionError")
+
+        with self.ticking_clock(), self.assertRaises(agent.AgentError):
+            store.image("c0001", "aerial|20", "aerial_maps", failing)
+
+        self.assertEqual(store.ledger["aerial_maps"], 1)
+        self.assertEqual(store.ledger["aerial_maps_wait_ms"], 1000)
+        picture = Image.new("RGB", (4, 4))
+        store.image("c0001", "road|20", "google_road_maps", lambda: picture)
+        with self.ticking_clock():
+            store.image("c0001", "road|20", "google_road_maps", failing)  # held: not fetched
+        self.assertEqual(store.ledger["google_road_maps"], 1)
+
+    def test_the_summary_gives_the_mean_wait_of_each_service_that_was_timed(self):
+        store = agent.Store(self.root / "out")
+        store.add(
+            gateway_calls=4,
+            gateway_wait_ms=10_000,
+            street_view_images=10,
+            street_view_images_wait_ms=5_000,
+            google_road_maps=3,
+            aerial_maps=0,
+            aerial_maps_wait_ms=0,
+        )
+
+        summary = agent.run_summary([self.target], {}, store)
+
+        self.assertEqual(summary["mean_wait_ms_per_request"], {"gateway": 2500, "street_view": 500})
+
+    def test_a_run_before_the_waits_were_kept_has_no_mean_wait(self):
+        store = agent.Store(self.root / "out")
+        store.add(gateway_calls=3, gateway_input_tokens=300, street_view_images=5)
+
+        summary = agent.run_summary([self.target], {}, store)
+
+        self.assertNotIn("mean_wait_ms_per_request", summary)
 
     def test_the_summary_reads_case_files_of_earlier_runs(self):
         held = {"number": "4801", "sure": "sure", "views": [{"fov": 20}, {"fov": 60}]}

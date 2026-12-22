@@ -5,7 +5,7 @@ The agent keeps one process per output folder, so the driver scales by dealing t
 records out to N folders, one worker process each, and running them side by side.
 
     python -m door_number_detector.core.street_driver run TARGETS --output ROOT --workers N
-        [--confirm-spend] [--max-input-tokens PER_WORKER] [--model M] [--max-views V]
+        [--limit N] [--confirm-spend] [--max-input-tokens PER_WORKER] [--model M] [--max-views V]
         [--reasoning-effort E] [--address-db DB] [--geocode]
     python -m door_number_detector.core.street_driver status ROOT
     python -m door_number_detector.core.street_driver merge ROOT
@@ -415,7 +415,7 @@ def status(root: Path) -> dict[str, object]:
     for folder in folders:
         ledger.update(agent._read_json(folder / "ledger.json"))
     done = [records_done(folder) for folder in folders]
-    return {
+    result: dict[str, object] = {
         "driver_running": (root / LOCK).is_file(),
         "workers": len(folders),
         "records": sum(len(shard) for shard in shards),
@@ -427,6 +427,10 @@ def status(root: Path) -> dict[str, object]:
         "gateway_calls": ledger["gateway_calls"],
         "gateway_input_tokens": ledger["gateway_input_tokens"],
     }
+    waits = agent.mean_wait_ms(ledger)
+    if waits:
+        result["mean_wait_ms_per_request"] = waits
+    return result
 
 
 def merge(root: Path) -> dict[str, object]:
@@ -457,6 +461,7 @@ def _parser() -> argparse.ArgumentParser:
     running.add_argument("targets", type=Path)
     running.add_argument("--output", type=Path, required=True)
     running.add_argument("--workers", type=int, required=True)
+    running.add_argument("--limit", type=int, help="only the first N rows, as the agent's --limit")
     running.add_argument("--confirm-spend", action="store_true")
     running.add_argument("--max-views", type=int, default=agent.MAX_VIEWS)
     running.add_argument(
@@ -499,6 +504,10 @@ def main(
             if not 1 <= args.max_views <= agent.MAX_VIEWS:
                 parser.error(f"--max-views must be 1 to {agent.MAX_VIEWS}")
             targets = agent.read_targets(args.targets)
+            if args.limit is not None:
+                if args.limit < 1:
+                    parser.error("--limit must be positive")
+                targets = targets[: args.limit]
             if not targets:
                 parser.error("no rows to work on")
             if args.workers > len(targets):

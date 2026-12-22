@@ -375,6 +375,39 @@ class RunTests(DriverTestCase):
         ]
         return [*arguments, *(["--confirm-spend"] if confirm else []), *extra]
 
+    def test_a_limit_takes_the_first_rows_only(self):
+        code, output, errors = self.main(*self.run_args(10, 2, "--limit", 5))
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(json.loads(output)["records"], 5)
+        shards = [
+            [
+                t.case
+                for t in agent.read_targets(
+                    self.root / "out" / driver.shard_name(n) / driver.SHARD_SHEET
+                )
+            ]
+            for n in range(2)
+        ]
+        self.assertEqual(shards, [["c0001", "c0003", "c0005"], ["c0002", "c0004"]])
+
+    def test_a_limit_is_a_positive_number_and_a_larger_one_takes_all_the_rows(self):
+        code, _, errors = self.main(*self.run_args(4, 2, "--limit", 0, confirm=False))
+        self.assertEqual(code, 2)
+        self.assertIn("--limit must be positive", errors)
+
+        code, output, errors = self.main(*self.run_args(4, 2, "--limit", 99, confirm=False))
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(json.loads(output)["records"], 4)
+
+    def test_the_same_folder_with_another_limit_is_another_split(self):
+        self.main(*self.run_args(8, 2, "--limit", 4))
+
+        code, _, errors = self.main(*self.run_args(8, 2, "--limit", 6, confirm=False))
+
+        self.assertEqual(code, 2)
+        self.assertIn("other targets or another number", errors)
+
     def test_without_confirmation_it_prints_the_plan_and_writes_and_starts_nothing(self):
         code, output, errors = self.main(*self.run_args(10, 4, confirm=False))
 
@@ -531,6 +564,25 @@ class StatusMergeTests(DriverTestCase):
         self.assertEqual(status["gateway_input_tokens"], 900)
         self.assertTrue(status["driver_running"])
         self.assertEqual(sorted(path.name for path in root.rglob("*")), before)
+
+    def test_status_and_merge_give_the_mean_wait_of_each_service(self):
+        root, folders = self.prepared()
+        waits = {
+            "gateway_calls": 5,
+            "gateway_wait_ms": 10_000,
+            "aerial_maps": 4,
+            "aerial_maps_wait_ms": 1_200,
+        }
+        for folder in folders:
+            (folder / "ledger.json").write_text(json.dumps(waits), encoding="utf-8")
+
+        _, status_output, _ = self.main("status", root)
+        _, merge_output, _ = self.main("merge", root)
+
+        for output in (status_output, merge_output):
+            self.assertEqual(
+                json.loads(output)["mean_wait_ms_per_request"], {"gateway": 2000, "aerial": 300}
+            )
 
     def test_merge_sums_the_ledgers_and_keeps_the_original_order(self):
         root, folders = self.prepared()

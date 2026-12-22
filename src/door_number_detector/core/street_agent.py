@@ -22,6 +22,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -352,6 +353,7 @@ def draw_overlay(
     return canvas
 
 
+_monotonic = time.monotonic  # a name of its own, so that a test can set the clock
 STOP_FILE = "STOP"  # in an output folder: finish the record under way, then end the run
 MAP_RETRY_BACKOFF_S = 2  # a retry waits this long times 1, 2, 4, ... (urllib3)
 
@@ -524,7 +526,13 @@ class Store:
             with Image.open(path) as held:
                 return held.convert("RGB")
         self.add(**{counter: 1})
-        image = fetch()
+        started = _monotonic()
+        try:
+            image = fetch()
+        finally:
+            # A request that fails or is retried for a minute is the signal of a service
+            # that is refusing, so its wait counts too.
+            self.add(**{f"{counter}_wait_ms": round((_monotonic() - started) * 1000)})
         if image is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             image.convert("RGB").save(path)
@@ -920,6 +928,7 @@ def work_record(
             usage.cache_read_tokens,
             usage.cache_written_tokens,
         )
+        started = _monotonic()
         try:
             payload, refused = reader.chat(messages, "step", STEP_SCHEMA)
         except GatewayError as exc:
@@ -938,6 +947,7 @@ def work_record(
         written = usage.cache_written_tokens - before[3]
         store.add(
             gateway_calls=1,
+            gateway_wait_ms=round((_monotonic() - started) * 1000),
             gateway_input_tokens=gross,
             gateway_output_tokens=usage.output_tokens - before[1],
             gateway_cache_read_tokens=read,
@@ -1106,7 +1116,31 @@ def run_summary(
     by_cache = _input_tokens_by_cache(store.ledger)
     if by_cache:
         summary["input_tokens_by_cache"] = by_cache
+    waits = mean_wait_ms(store.ledger)
+    if waits:
+        summary["mean_wait_ms_per_request"] = waits
     return summary
+
+
+# The requests a ledger counts, and the key under which the time spent waiting for them
+# is kept (a request that failed is counted and timed too, except a gateway call).
+_TIMED_REQUESTS = (
+    ("gateway", "gateway_calls", "gateway_wait_ms"),
+    ("street_view", "street_view_images", "street_view_images_wait_ms"),
+    ("road_map", "google_road_maps", "google_road_maps_wait_ms"),
+    ("aerial", "aerial_maps", "aerial_maps_wait_ms"),
+)
+
+
+def mean_wait_ms(ledger: Counter[str]) -> dict[str, int]:
+    """The mean wait per request, in milliseconds, of each service whose wait the ledger
+    kept. A folder of an earlier run has none; one resumed with this code counts the
+    earlier requests too, which understates the mean, so a trial uses a new folder."""
+    return {
+        name: round(ledger[waited] / ledger[counted])
+        for name, counted, waited in _TIMED_REQUESTS
+        if waited in ledger and ledger[counted]
+    }
 
 
 def _input_tokens_by_cache(ledger: Counter[str]) -> dict[str, object]:

@@ -421,6 +421,12 @@ processes, each on its own street range and its own folder.
   (2, 4, 8 ... seconds) on a dropped connection or a 408, 429 or 5xx answer; an answer
   still bad after that stops the run as before, with the same plain error. The model's
   input is unchanged.
+- **Added 2026-12-22, for the worker-count trial** (`docs/agents/worker-trial-plan.md`):
+  the ledger keeps the milliseconds spent waiting for each service (`gateway_wait_ms`,
+  `street_view_images_wait_ms`, `google_road_maps_wait_ms`, `aerial_maps_wait_ms`),
+  `run_summary`, `merge` and `status` print the mean wait per request as
+  `mean_wait_ms_per_request`, and the driver takes `--limit N`. Nothing the model sees
+  changes.
 - **Checked.** Unit tests with fake processes and a fake clock, a loopback server that
   answers 503 twice, and by hand with real processes and a stub in place of the agent (no
   spend): a full run, a real Ctrl-C and resume, a failing worker, a second driver on the

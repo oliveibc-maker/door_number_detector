@@ -52,22 +52,22 @@ Four things can be the limit, and each has a different remedy:
 **Decision:** who asks the gateway's owners, and whether the trial waits for the answer.
 A wrong guess about a shared gateway is the costliest failure here, so the plan waits.
 
-## Build first (small code, no change to what the model sees)
+## Built first (2026-12-22; small code, no change to what the model sees)
 
 Without it the trial shows that something is slow, not what. Two additions, with tests and
-no paid call:
+no paid call. Both are in place; **T1 is decided: yes.**
 
 1. **Waiting time per service in the ledger.** The agent adds the time spent waiting, in
    milliseconds, next to the counts it already keeps: `gateway_wait_ms` around each
-   `reader.chat`, and `street_view_wait_ms`, `google_road_maps_wait_ms`,
+   successful `reader.chat`, and `street_view_images_wait_ms`, `google_road_maps_wait_ms`,
    `aerial_maps_wait_ms` around each fetch in `Store.image` that is not served from the
-   folder. A retry's backoff is inside the wait, so a throttled service shows as a longer
-   mean wait. `run_summary`, and so `street_driver merge` and `status`, print the mean
-   wait per request of each service.
+   folder (a fetch that fails is timed too, which is the signal of a service that refuses).
+   A retry's backoff is inside the wait, so a throttled service shows as a longer mean
+   wait. `run_summary`, and so `street_driver merge` and `status`, print the mean wait per
+   request of each service as `mean_wait_ms_per_request`. A resumed folder of an earlier
+   run would understate it, which is why every arm has a new folder.
 2. **`--limit N` on the driver**, as the agent has, so that an arm takes the first rows of
    the sheet.
-
-**Decision:** build these two.
 
 ## The trial
 
@@ -175,7 +175,7 @@ plan stays unproven until an arm at that size has passed.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| T1 | Build the two additions before the trial | Yes; they make the result readable. |
+| T1 | Build the two additions before the trial | Done, 2026-12-22. |
 | T2 | Ask the gateway's owners first | Yes, and wait for their reply. |
 | T3 | Rows: the confirmation sheet, reused, with nothing scored | Yes. It spares the reserves. |
 | T4 | The rules above (1.25 times, 15%, 0.7, A1 and A6 brackets) | Change them now or accept them. |
