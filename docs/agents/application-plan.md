@@ -349,6 +349,26 @@ outside the repo.
   the pilot (29.7 million, 200 records) actually cost, split into cached and uncached.
   That is the real cost per record, better than a list price multiplied by 153 thousand.
 
+#### Built (2026-12-22): the cache accounting
+
+- `ReaderUsage` gains `cache_read_tokens` and `cache_written_tokens`; `GatewayReader`
+  fills them from whichever of the gateway's two reporting styles is present
+  (`cache_read_input_tokens` or `prompt_tokens_details.cached_tokens`;
+  `cache_creation_input_tokens`, `cache_creation_tokens` or `cache_write_tokens`). Other
+  readers leave them at 0.
+- The street agent's `ledger.json` gets `gateway_cache_read_tokens`,
+  `gateway_cache_written_tokens` and `gateway_uncached_input_tokens` (the rest of the
+  gross count, never below 0). `gateway_input_tokens` stays gross and is what
+  `--max-input-tokens` caps, so the cap is unchanged and conservative.
+- `run_summary` adds `input_tokens_by_cache` (gross, read, written, uncached, the share
+  read from cache, and `not_split` for calls made before the split was kept). A folder of
+  an earlier run has no split and shows none; a resumed one shows its old calls as
+  `not_split`.
+- No message the model sees is touched, so the frozen settings and the confirmation
+  stand. Tests use a mocked gateway.
+- The first real run with this code gives the cached share of a real record. Until then
+  the 153 thousand tokens per record stay a gross figure.
+
 ### WP5: throughput
 
 One process takes about 40 seconds per record. The plan keeps one active job per output

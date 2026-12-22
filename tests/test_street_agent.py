@@ -85,19 +85,18 @@ class Response:
 class Gateway:
     """A gateway session answering with the scripted steps; the last one repeats."""
 
-    def __init__(self, *steps):
+    def __init__(self, *steps, usages=()):
         self.steps = list(steps)
+        self.usages = list(usages)  # the usage of each call in turn; none: 100 in, 10 out
         self.requests = []
 
     def post(self, url, json=None, **kwargs):
         self.requests.append(_copy(json))
         reply = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
-        return Response(
-            {
-                "choices": [{"message": {"content": _dumps(reply)}}],
-                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
-            }
+        usage = (
+            self.usages.pop(0) if self.usages else {"prompt_tokens": 100, "completion_tokens": 10}
         )
+        return Response({"choices": [{"message": {"content": _dumps(reply)}}], "usage": usage})
 
     def texts(self):
         found = []
@@ -520,6 +519,94 @@ class StreetAgentTests(unittest.TestCase):
                 self.assertEqual(result["model_sure"], "")
                 self.assertEqual([kept["outcome"] for kept in result["steps"]], outcomes)
                 self.assertEqual(len(result["panoramas"]), 2)
+
+    def test_the_ledger_splits_input_tokens_by_cache_use(self):
+        usages = [
+            {"prompt_tokens": 1000, "completion_tokens": 10, "cache_creation_input_tokens": 990},
+            {
+                "prompt_tokens": 1500,
+                "completion_tokens": 10,
+                "cache_read_input_tokens": 990,
+                "cache_creation_input_tokens": 500,
+            },
+            {"prompt_tokens": 100, "completion_tokens": 10},  # a call that reports no cache
+        ]
+        gateway = Gateway(step(), step(), answer("4807"), usages=usages)
+
+        self.work(gateway)
+
+        ledger = self.store.ledger
+        self.assertEqual(ledger["gateway_calls"], 3)
+        self.assertEqual(ledger["gateway_input_tokens"], 2600)  # gross, what the cap counts
+        self.assertEqual(ledger["gateway_cache_read_tokens"], 990)
+        self.assertEqual(ledger["gateway_cache_written_tokens"], 1490)
+        self.assertEqual(ledger["gateway_uncached_input_tokens"], 120)
+        self.assertEqual(
+            ledger["gateway_cache_read_tokens"]
+            + ledger["gateway_cache_written_tokens"]
+            + ledger["gateway_uncached_input_tokens"],
+            ledger["gateway_input_tokens"],
+        )
+        saved = json.loads((self.root / "out" / "ledger.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["gateway_cache_read_tokens"], 990)
+
+    def test_a_cache_report_larger_than_the_prompt_leaves_no_negative_uncached(self):
+        usage = {
+            "prompt_tokens": 100,
+            "cache_read_input_tokens": 80,
+            "cache_creation_input_tokens": 80,
+        }
+
+        self.work(Gateway(answer("4807"), usages=[usage] * 5))
+
+        self.assertEqual(self.store.ledger["gateway_uncached_input_tokens"], 0)
+
+    def test_the_summary_shows_the_cache_split_when_the_ledger_has_it(self):
+        store = agent.Store(self.root / "out")
+        store.add(
+            gateway_input_tokens=10_000,
+            gateway_cache_read_tokens=6_000,
+            gateway_cache_written_tokens=3_000,
+            gateway_uncached_input_tokens=1_000,
+        )
+
+        summary = agent.run_summary([self.target], {}, store)
+
+        self.assertEqual(
+            summary["input_tokens_by_cache"],
+            {
+                "gross": 10_000,
+                "read_from_cache": 6_000,
+                "written_to_cache": 3_000,
+                "uncached": 1_000,
+                "not_split": 0,
+                "read_share": 0.6,
+            },
+        )
+
+    def test_the_summary_says_how_much_of_a_folder_has_no_split(self):
+        store = agent.Store(self.root / "out")
+        store.add(gateway_input_tokens=10_000)  # calls of an earlier run
+        store.add(
+            gateway_input_tokens=4_000,
+            gateway_cache_read_tokens=2_000,
+            gateway_cache_written_tokens=1_000,
+            gateway_uncached_input_tokens=1_000,
+        )
+
+        by_cache = agent.run_summary([self.target], {}, store)["input_tokens_by_cache"]
+
+        self.assertEqual((by_cache["gross"], by_cache["not_split"]), (14_000, 10_000))
+        self.assertEqual(by_cache["read_share"], 0.5)
+
+    def test_the_summary_has_no_cache_split_for_a_run_before_it_was_kept(self):
+        store = agent.Store(self.root / "out")
+        store.add(gateway_calls=3, gateway_input_tokens=300)
+
+        summary = agent.run_summary([self.target], {}, store)
+
+        self.assertNotIn("input_tokens_by_cache", summary)
+        self.assertEqual(summary["paid_requests"]["gateway_input_tokens"], 300)
 
     def test_the_summary_reads_case_files_of_earlier_runs(self):
         held = {"number": "4801", "sure": "sure", "views": [{"fov": 20}, {"fov": 60}]}

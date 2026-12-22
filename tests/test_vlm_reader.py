@@ -342,6 +342,80 @@ class GatewayReaderTests(unittest.TestCase):
         self.assertEqual(reader.usage.refusals, 1)
         self.assertEqual(reader.usage.invalid_responses, 2)
 
+    def test_cache_use_is_counted_from_the_fields_the_gateway_reports(self):
+        # The shape the gateway returned in the cache probe of 2026-12-22.
+        first = {
+            "prompt_tokens": 6484,
+            "completion_tokens": 168,
+            "prompt_tokens_details": {
+                "cached_tokens": 0,
+                "text_tokens": 4,
+                "cache_write_tokens": 6480,
+                "cache_creation_tokens": 6480,
+            },
+            "cache_creation_input_tokens": 6480,
+            "cache_read_input_tokens": 0,
+        }
+        second = {
+            "prompt_tokens": 8000,
+            "completion_tokens": 186,
+            "prompt_tokens_details": {
+                "cached_tokens": 6480,
+                "text_tokens": 4,
+                "cache_write_tokens": 1516,
+                "cache_creation_tokens": 1516,
+            },
+            "cache_creation_input_tokens": 1516,
+            "cache_read_input_tokens": 6480,
+        }
+        reply = {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+        reader, _ = self.reader((200, reply | {"usage": first}), (200, reply | {"usage": second}))
+        for _ in range(2):
+            reader.chat([{"role": "user", "content": "x"}], "step", {"type": "object"})
+
+        usage = reader.usage
+        self.assertEqual((usage.input_tokens, usage.output_tokens), (14484, 354))
+        self.assertEqual((usage.cache_read_tokens, usage.cache_written_tokens), (6480, 7996))
+        self.assertEqual(usage.as_dict()["reader_cache_read_tokens"], 6480)
+        self.assertEqual(usage.as_dict()["reader_cache_written_tokens"], 7996)
+
+    def test_cache_use_is_found_under_either_name_and_ignores_odd_values(self):
+        cases = (
+            # OpenAI style: only the details, no writes.
+            ({"prompt_tokens": 900, "prompt_tokens_details": {"cached_tokens": 800}}, 800, 0),
+            # Anthropic style: only the top-level fields.
+            (
+                {
+                    "prompt_tokens": 900,
+                    "cache_read_input_tokens": 300,
+                    "cache_creation_input_tokens": 500,
+                },
+                300,
+                500,
+            ),
+            ({"prompt_tokens": 900}, 0, 0),
+            ({}, 0, 0),
+            (
+                {
+                    "cache_read_input_tokens": "many",
+                    "cache_creation_input_tokens": -5,
+                    "prompt_tokens_details": {"cached_tokens": True, "cache_write_tokens": None},
+                },
+                0,
+                0,
+            ),
+            ({"prompt_tokens_details": "none", "cache_read_input_tokens": 7}, 7, 0),
+        )
+        for usage, read, written in cases:
+            with self.subTest(usage=usage):
+                reply = {"choices": [{"message": {"content": "{}"}}], "usage": usage}
+                reader, _ = self.reader((200, reply))
+                reader.chat([{"role": "user", "content": "x"}], "step", {"type": "object"})
+                self.assertEqual(
+                    (reader.usage.cache_read_tokens, reader.usage.cache_written_tokens),
+                    (read, written),
+                )
+
     def test_errors_never_carry_the_host_key_or_message(self):
         error = {
             "message": "secret text",

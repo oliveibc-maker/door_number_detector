@@ -890,7 +890,13 @@ def work_record(
     for _ in range(max_views + MAX_EXTRA_TURNS):
         if store.ledger["gateway_input_tokens"] >= max_input_tokens:
             raise AgentError("the input token cap is reached")
-        before = (reader.usage.input_tokens, reader.usage.output_tokens)
+        usage = reader.usage
+        before = (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_written_tokens,
+        )
         try:
             payload, refused = reader.chat(messages, "step", STEP_SCHEMA)
         except GatewayError as exc:
@@ -903,10 +909,17 @@ def work_record(
             store.add(images_refused_by_gateway=1)
             continue
         shown_view = ""
+        # Gross input tokens, which the cap counts, then the same tokens by cache use.
+        gross = usage.input_tokens - before[0]
+        read = usage.cache_read_tokens - before[2]
+        written = usage.cache_written_tokens - before[3]
         store.add(
             gateway_calls=1,
-            gateway_input_tokens=reader.usage.input_tokens - before[0],
-            gateway_output_tokens=reader.usage.output_tokens - before[1],
+            gateway_input_tokens=gross,
+            gateway_output_tokens=usage.output_tokens - before[1],
+            gateway_cache_read_tokens=read,
+            gateway_cache_written_tokens=written,
+            gateway_uncached_input_tokens=max(0, gross - read - written),
         )
         if refused:
             final = _unanswered("the model declined")
@@ -1056,7 +1069,7 @@ def run_summary(
     )
     views = [view for a in answers.values() for view in a.get("views", [])]
     aims = Counter(view.get("aim") or "not_recorded" for view in views)
-    return {
+    summary: dict[str, object] = {
         "records": len(targets),
         "records_done": len(answers),
         "answers": dict(sorted(kinds.items())),
@@ -1066,6 +1079,29 @@ def run_summary(
         "close_views": sum(view.get("fov", FOV_RANGE[1]) <= CLOSE_FOV for view in views),
         "paid_requests": dict(sorted(store.ledger.items())),
         "street_view_cost_eur": round(store.ledger["street_view_images"] * IMAGE_COST_EUR, 4),
+    }
+    by_cache = _input_tokens_by_cache(store.ledger)
+    if by_cache:
+        summary["input_tokens_by_cache"] = by_cache
+    return summary
+
+
+def _input_tokens_by_cache(ledger: Counter[str]) -> dict[str, object]:
+    """The gateway's input tokens split by cache use; empty for a folder whose runs did not
+    keep the split. Calls made before the split was kept are counted as `not_split`."""
+    if "gateway_uncached_input_tokens" not in ledger:
+        return {}
+    read = ledger["gateway_cache_read_tokens"]
+    written = ledger["gateway_cache_written_tokens"]
+    uncached = ledger["gateway_uncached_input_tokens"]
+    split = read + written + uncached
+    return {
+        "gross": ledger["gateway_input_tokens"],
+        "read_from_cache": read,
+        "written_to_cache": written,
+        "uncached": uncached,
+        "not_split": ledger["gateway_input_tokens"] - split,
+        "read_share": round(read / split, 4) if split else 0.0,
     }
 
 

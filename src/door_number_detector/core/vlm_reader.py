@@ -160,6 +160,10 @@ class ReaderUsage:
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    # Of `input_tokens`, those the gateway read from its prompt cache and those it wrote to
+    # it. Only the gateway reader reports them; the other readers leave them at 0.
+    cache_read_tokens: int = 0
+    cache_written_tokens: int = 0
     refusals: int = 0
     invalid_responses: int = 0
     plates_dropped: int = 0
@@ -548,6 +552,31 @@ def _gateway_status(response) -> str:
     return " ".join(parts)
 
 
+def _token_count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def cache_tokens(usage: dict) -> tuple[int, int]:
+    """(tokens read from the prompt cache, tokens written to it) in a gateway's `usage`.
+
+    Both are part of `prompt_tokens`. The gateway reports them at the top level, as
+    Anthropic does, and in `prompt_tokens_details`, as OpenAI does; a gateway that reports
+    one style only is read as well. Anything that is not a count counts as 0.
+    """
+    details = usage.get("prompt_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    read = max(
+        _token_count(usage.get("cache_read_input_tokens")),
+        _token_count(details.get("cached_tokens")),
+    )
+    written = max(
+        _token_count(usage.get("cache_creation_input_tokens")),
+        _token_count(details.get("cache_creation_tokens")),
+        _token_count(details.get("cache_write_tokens")),
+    )
+    return read, written
+
+
 class GatewayReader:
     """Read plates and doors with a vision model behind an OpenAI-compatible gateway
     (LiteLLM)."""
@@ -704,6 +733,9 @@ class GatewayReader:
             self.usage.calls += 1
             self.usage.input_tokens += int(usage.get("prompt_tokens", 0) or 0)
             self.usage.output_tokens += int(usage.get("completion_tokens", 0) or 0)
+            read, written = cache_tokens(usage)
+            self.usage.cache_read_tokens += read
+            self.usage.cache_written_tokens += written
             self.usage.refusals += refused
             self.usage.invalid_responses += not refused and payload is None
             for name, count in dropped.items():
