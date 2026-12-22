@@ -20,7 +20,7 @@ neighbours, counts as an answer; every other record gets no number.
 | Uncertainty | with 60 answers the true wrong share could be near 10% or near 30% | Wilson interval, 11 of 60 |
 | Size of the job, from 10 independent random-page samples (20,234 rows) on 402 | table 9,995,083 rows; 56% usable (coordinates, status not `Sinónimo`/`Apagado`); **11.3% of all rows, 20% of the usable ones, have no digit in the door label: about 1.13 million records** (between-sample spread 0.5 points, so about 1.10 to 1.16 million) | `random_rows.py` |
 | Precision level (`NIVEL_PRECISAO`) | no-number rows are 77% level 1, 21% level 2, 1% level 3, under 1% levels 4 and 5; the numbered rows are 68% and 29%; the 169 test rows were 60% and 35%. Weighted to the no-number mix: about 39% answered, about 19% of counted answers wrong (level 1: 9 of 44 wrong, level 2: 1 of 15; far too few to tell them apart) | `random_rows.py` and `score_by_level.py` |
-| Cost per record | 153 thousand gateway input tokens, 8.7 gateway calls, 7.3 Street View images (EUR 0.047), one road map, two aerial photographs | confirmation run |
+| Cost per record | 153 thousand gateway input tokens (gross: the gateway counts cached tokens in them, see WP4), 8.7 gateway calls, 7.3 Street View images (EUR 0.047), one road map, two aerial photographs | confirmation run |
 | Cost per counted answer | 432 thousand input tokens and EUR 0.13 Street View | same, divided by 60 |
 | At 1.13 million records | about 173 billion input tokens, 9.8 million calls, EUR 53 thousand Street View, about 440 thousand counted answers (39%) | scaled |
 | Time | about 40 seconds per record, one record at a time: 1.13 million records would take about 1.4 years in one process, 10 days in 50 | confirmation run, scaled |
@@ -303,6 +303,51 @@ the gateway, so measure it first.
    writes 1.25 times the normal price, a record costs roughly a third of today's tokens
    (about 50 thousand token-equivalents instead of 153 thousand). The gateway's actual
    rates decide.
+
+#### Probe result (2026-12-22): the gateway already caches, with or without a marker
+
+`scripts/cache_probe.py --confirm-spend`, 5 calls through `GatewayReader.chat` with the
+agent's instruction, response schema, `Core: Claude Sonnet 5.5` and medium reasoning,
+synthetic pictures only (no Street View, no record). 38 thousand input tokens, under a
+thousand output tokens, all 5 calls answered. Counts only; the raw result is kept
+outside the repo.
+
+| Series | Call | Prompt tokens | Read from cache | Written to cache |
+|---|---|---|---|---|
+| marked (marker on the last block) | 1 | 6,484 | 0 | 6,480 |
+| marked | 2 | 8,000 | 6,480 | 1,516 |
+| marked | 3 | 9,516 | 7,996 | 1,516 |
+| plain (no marker, other prefix) | 1 | 6,483 | 0 | 6,479 |
+| plain | 2 | 7,998 | 6,479 | 1,515 |
+
+- **The gateway reports cache use.** Each call's `usage` carries
+  `prompt_tokens_details.cached_tokens` and `cache_read_input_tokens` (tokens read),
+  `cache_creation_input_tokens` and `prompt_tokens_details.cache_write_tokens` (tokens
+  written, with a 5-minute lifetime), next to `prompt_tokens` and `completion_tokens`.
+  `prompt_tokens` includes both the read and the written tokens (8,000 = 6,480 + 1,516 +
+  4 uncached), so today's `ledger.json` figure is the gross count.
+- **A marker is not needed.** The control had no marker and the second call still read
+  the first call's whole conversation. Either the gateway adds the marker itself or the
+  provider caches by default; the probe cannot tell which. So step 2's marking changes
+  nothing for the bill: the agent's calls, which already resend a growing conversation
+  with the earlier turns unchanged, were probably already being read from cache.
+- **What follows for the plan.** Step 2 shrinks to the accounting: `ReaderUsage`,
+  `ledger.json` and `run_summary` count read, written and uncached input tokens apart.
+  Nothing the model sees changes, so the confirmation stays valid. The 153 thousand
+  tokens per record, and the 173 billion at full scale, are gross figures; the money
+  depends on how the gateway bills reads and writes. If it follows the usual Claude
+  rates (a read a tenth, a write 1.25 times the normal price), the 3-call series above
+  cost 56% of the uncached price, and the relative cost falls further as the
+  conversation grows.
+- **Not shown.** The probe used synthetic pictures and 2 or 3 calls. It does not give the
+  cached share of a real record (8.7 calls, up to 25 views), or whether the lifetime of 5
+  minutes holds when a record waits on Street View. Neither can be read from the
+  existing runs, whose ledgers only keep gross tokens. The first real run after the
+  accounting step will show both.
+- **The quickest answer to D1.** The gateway's Usage tab, or the people who run it,
+  should show what the confirmation (25.9 million gross input tokens, 169 records) and
+  the pilot (29.7 million, 200 records) actually cost, split into cached and uncached.
+  That is the real cost per record, better than a list price multiplied by 153 thousand.
 
 ### WP5: throughput
 
