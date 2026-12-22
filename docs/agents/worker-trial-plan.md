@@ -1,7 +1,7 @@
 # Plan: the worker-count trial (WP5)
 
 Created: 2026-12-22. Audience: the user, who decides and runs the paid steps, and a coding
-agent that later builds the small code in "Build first". Follows WP5 in
+agent that later builds the small code in "Built first". Follows WP5 in
 `docs/agents/application-plan.md` and the driver `core/street_driver.py`. **Draft: nothing
 here is agreed until the user says so.** Decisions that are the user's are marked
 **Decision**. No paid or live call is made by whoever writes or builds this; the user runs
@@ -30,9 +30,11 @@ calls, 25.9 million gross input tokens, 1,240 Street View images, 339 aerial pho
 
 Four things can be the limit, and each has a different remedy:
 
-1. **The gateway**: a requests-per-minute or tokens-per-minute limit on the key, or a cap
-   on parallel connections. It is shared company infrastructure, so a burst may also
-   disturb other people.
+1. **The gateway**: the user says its only true limit is a $200 token budget, and no
+   request or token rate limit is known. A busy gateway may still answer 429, and it is
+   shared company infrastructure, so a burst may disturb other people. The budget meter
+   reads $0 used after about 55 million tokens of Sonnet runs, so it does not track this
+   model and cannot size anything (see "Cost at the list price").
 2. **Google**: per-minute quotas of the Street View and Maps APIs on the project's key.
 3. **The DGT aerial service**: a public service with no stated limits; D5 of the
    application plan already asks whether 4 million requests are acceptable.
@@ -41,16 +43,19 @@ Four things can be the limit, and each has a different remedy:
 
 ## Before the trial (free, nothing sent)
 
-- **P0a, the gateway's owners**: the key's limits (requests and tokens per minute, whether
-  cached tokens count toward them, parallel connections), the largest number of workers
-  they accept, and a good time of day. This is also where D1, the price, comes from.
+- **P0a, the gateway** (settled by the user, 2026-12-22): the only limit is a $200 token
+  budget; no rate limit is known. Open and optional: why the meter reads $0, probably
+  because no price is set for the model name `Core: Claude Sonnet 5.5`, in which case the
+  $200 never triggers although the provider still bills. One call that reads the
+  gateway's cost header for its answer would show whether the gateway prices the model
+  (about a tenth of a cent, on the user's go), and settles D1 as a side effect.
 - **P0b, Google**: the per-minute quotas of the project in the Cloud console (Street View
   Static, Maps Static).
 - **P0c, DGT**: nothing to ask for a trial of a few hundred requests; D5 stays open for
   the full job.
 
-**Decision:** who asks the gateway's owners, and whether the trial waits for the answer.
-A wrong guess about a shared gateway is the costliest failure here, so the plan waits.
+**Decision (T2):** settled: there is no rate limit to ask about. The gateway's owners can
+still be told the size of the trial, since the gateway is shared.
 
 ## Built first (2026-12-22; small code, no change to what the model sees)
 
@@ -81,22 +86,22 @@ confirmation's: `Core: Claude Sonnet 5.5`, medium reasoning, 25 views,
 **Arms**, one after another, each in its own folder, each on the user's go after reading
 the one before:
 
-| Arm | Workers | Rows | About | Street View | Gross input tokens | Gateway calls |
-|---|---|---|---|---|---|---|
-| A1 | 1 | 12 | 9 min | EUR 0.56 | 1.8 million | 104 |
-| A2 | 2 | 16 | 6 min | EUR 0.75 | 2.5 million | 139 |
-| A3 | 4 | 32 | 6 min | EUR 1.50 | 4.9 million | 278 |
-| A4 | 8 | 64 | 6 min | EUR 3.00 | 9.8 million | 557 |
-| A5 | 16 | 96 | 5 min | EUR 4.50 | 14.7 million | 835 |
-| A6 | 1, the rows of A1 again | 12 | 9 min | EUR 0.56 | 1.8 million | 104 |
+| Arm | Workers | Rows | About | Street View | Gross input tokens | Gateway calls | Gateway, at list price, with the cache to without |
+|---|---|---|---|---|---|---|---|
+| A1 | 1 | 12 | 9 min | EUR 0.56 | 1.8 million | 104 | $1.2 to $3.9 |
+| A2 | 2 | 16 | 6 min | EUR 0.75 | 2.5 million | 139 | $1.7 to $5.2 |
+| A3 | 4 | 32 | 6 min | EUR 1.50 | 4.9 million | 278 | $3.3 to $10.4 |
+| A4 | 8 | 64 | 6 min | EUR 3.00 | 9.8 million | 557 | $6.7 to $20.9 |
+| A5 | 16 | 96 | 5 min | EUR 4.50 | 14.7 million | 835 | $10.0 to $31.3 |
+| A6 | 1, the rows of A1 again | 12 | 9 min | EUR 0.56 | 1.8 million | 104 | $1.2 to $3.9 |
 
 A6 brackets the trial: if A1 and A6 differ, the services drifted during the hour and the
 ratios below are not read. Without A5, 136 records: about EUR 6.4 Street View, 21 million
 gross tokens, about 40 minutes. With A5, 232 records: about EUR 10.8, 36 million, about 45
-minutes. That is the size of the pilot (200 records, 29.7 million tokens, EUR 9.11). The
-gateway's price is not known (D1), and cached tokens cost less than the gross count.
-Worst case, every record taking all 25 views: 5,800 images, EUR 37; the confirmation's
-real figure was EUR 0.047 a record.
+minutes. That is the size of the pilot (200 records, 29.7 million tokens, EUR 9.11).
+Worst case on Street View, every record taking all 25 views: 5,800 images, EUR 37; the
+confirmation's real figure was EUR 0.047 a record. Street View is Google's bill and is
+not part of the $200. Costs of the gateway's tokens are in "Cost at the list price" below.
 
 **A5 is not part of the first go.** 16 workers may need 2 to 4 GB beside two other jobs; it
 runs only after A4 passes, with the memory of A4 read first, and on its own go.
@@ -128,6 +133,30 @@ use more than `N x 4 million`.
 (`ps -eo rss,args | grep '[c]ore.street_agent run'`; the first number is kilobytes). Press Ctrl-C in the
 driver's terminal to stop: each worker finishes its record and ends.
 
+## Cost at the list price
+
+The gateway's own price is not known (D1) and its meter reads $0, so the arms are costed at
+Anthropic's list price for Claude Sonnet 5.5, which the gateway's price may differ from: $2 per
+million input tokens, $10 per million output tokens, $0.10 per million read from the cache,
+and $2.50 per million written to it (the usual 1.25 times; the cache probe showed
+5-minute writes). Per record: 153 thousand gross input tokens and about 2 thousand output
+tokens (the pilot: 0.39 million over 200 records, reasoning included).
+
+- **With the cache, as the probe showed it works** (each call reads the call before and
+  writes only what is new): about 125 thousand read and 29 thousand written, which is
+  $0.012 + $0.072, plus $0.020 of output, **about $0.10 a record**. The split comes from a
+  model of the growing conversation (6.5 thousand tokens to open, about 2.9 thousand more
+  per view), not from a measurement; the first arm measures it (`merge` prints
+  `input_tokens_by_cache`).
+- **Without any caching:** 153 thousand at $2 plus the output, **about $0.33 a record**.
+
+At those figures: the trial without A5 (136 records) costs about **$14**, or $44 without
+the cache; with A5 (232 records) about **$24**, or $76. The five Sonnet runs so far (513
+records) would have cost about $53, or $168 without the cache. $200 buys about 1,900
+records with the cache and about 610 without. The 1.13 million records of the application
+plan would cost on the order of $117,000 with the cache: the budget decides how many
+records can be afforded, the number of workers only how fast they run.
+
 ## What is read after each arm
 
 From `street_driver status` and `merge` of the arm's folder (counts only): records done,
@@ -158,6 +187,16 @@ tuned on these rows. The result is "measured up to N\*"; it is not extrapolated:
 that bites at 40 workers is invisible at 16, so the 50-worker figure of the application
 plan stays unproven until an arm at that size has passed.
 
+**Spend ceiling (proposed; the figure is the user's):** the trial stops when its tokens,
+costed at the list price, reach **$30**. The meter cannot be used, so after each arm the
+dollars are worked out from `merge` of every arm run so far: tokens read from the cache
+x $0.10, written x $2.50, uncached x $2.00, output (`gateway_output_tokens` in
+`paid_requests`) x $10, per million. The next arm starts only if its records, at the
+dollars per record measured so far, keep the total under the ceiling. If the cache does
+not work as the probe showed, the first arm shows it (about $0.33 a record, not $0.10),
+and this rule stops the ramp before A4. A small addition could print the estimate in
+`merge` and `status`; until then it is arithmetic on counts.
+
 ## What the result decides
 
 - **N\* is reached by the first service that gives**, which names the remedy: a gateway
@@ -167,23 +206,26 @@ plan stays unproven until an arm at that size has passed.
 - **The time of the job** is `records x 45 s / N*`: with N\* = 8 that is about 74 days for
   1.13 million records, with 16 about 37, with 50 about 12. The business can then judge
   whether it is worth running, or for how many records.
-- **A second trial, T2**, at 32 and 50 workers, only if N\* = 16, on a machine with the
+- **A second trial**, at 32 and 50 workers, only if N\* = 16, on a machine with the
   memory, on rows from a second sheet (the pilot's `n6` dev rows are an option, 200 rows),
-  and after the gateway's owners agreed to that size.
+  and after the gateway's owners were told that size.
 
 ## Decisions for the user
 
 | # | Decision | Recommendation |
 |---|---|---|
 | T1 | Build the two additions before the trial | Done, 2026-12-22. |
-| T2 | Ask the gateway's owners first | Yes, and wait for their reply. |
+| T2 | Ask the gateway's owners about rate limits | Settled 2026-12-22: the user says the only limit is the $200 budget. |
 | T3 | Rows: the confirmation sheet, reused, with nothing scored | Yes. It spares the reserves. |
 | T4 | The rules above (1.25 times, 15%, 0.7, A1 and A6 brackets) | Change them now or accept them. |
 | T5 | Arms up to A4 (8 workers) first, A5 on its own go | Yes, given the memory of this PC. |
-| T6 | Run here, under `nice` | Yes for A1 to A4. A5 and T2 need a closer look at memory. |
+| T6 | Run here, under `nice` | Yes for A1 to A4. A5 and a second trial need a closer look at memory. |
+| T7 | The spend ceiling, $30 at list price, worked out from `merge` | Yes: expected $14 to $24, so it leaves room and stops a cache that does not work. |
+| T8 | One call to read the gateway's cost header, to see whether it prices the model | Yes, before A1; about a tenth of a cent, and it answers D1. |
 
 ## After the trial
 
-Record the arms' counts, N\*, and which service gave, in `docs/agents/application-plan.md`
-under WP5, and update its "Time" row. Delete the arm folders and any copied sheet from
+Record the arms' counts, N\*, which service gave, and the dollars at list price against what
+the gateway's meter shows (if it moves), in `docs/agents/application-plan.md` under WP5,
+and update its "Time" row and the cost per record. Delete the arm folders and any copied sheet from
 `~/dnd-eval-envs/h2` (they hold real coordinates and images) once the counts are recorded.
