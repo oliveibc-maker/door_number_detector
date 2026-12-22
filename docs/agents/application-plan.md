@@ -327,6 +327,65 @@ The confirmation's outcomes by coverage:
   the checkpoints next to the workbooks and the two result files `confirm-coverage.json` and
   `n7-coverage.json` hold counts only.
 
+### Retest (2026-12-22, draft): what a person can read, and what the model answers
+
+The user asked for a retest of the transfer to records without a number and fixed R1 to
+R3 below on 2026-12-22. **No run starts without its own go, after the free preview.** The
+pilot failed to say how many of its records had a number a person could
+read, because only the 21 counted answers were read. The retest reads a random sample of
+the others as well, so that the answered share can be set against what is attainable.
+
+**Expected result, stated before the run.** The pilot answered 10.5% and the coverage
+count found no imagery reason for it. A fresh run will most likely fail the answered-share
+bar of 25% again. The retest is worth running for the reading of the ceiling, not for a
+pass.
+
+- **Rows.** `n7\dev.xlsx` (200 records, 2026-12-22, never run, never read). `n7\holdout.xlsx`
+  (50) stays unused.
+- **Run.** `core.street_driver` over the 200 rows, `Core: Claude Sonnet 5.5`,
+  `WEIGH_RULE = 2`, code as on `main` (`b2c9c55`). Since the pilot's frozen commit
+  (`9f4d89d`) the agent changed only in its ledger (cache split, waits), map retries, a
+  stop file and the driver; the review of that diff found nothing in what the model is
+  shown, and a test should confirm it before the run. About 4 workers (the trial measured
+  4 at 0.72 of four times one worker; 8 passed provisionally): about an hour. Cost at the
+  trial's rates: about USD 15 to 20 in gateway tokens at list price and about EUR 9
+  Street View. Its own go, with the preview first, as before.
+- **Reading, blind (the person's time).** One sheet, in random order, with ids and map
+  links only: every counted answer (about 20 at the pilot's rate; as in the pilot, for
+  agreement) and a random sample of **K** of the uncounted records (for how many have a
+  readable number). The person cannot tell which is which and never sees the model's
+  numbers. At the H1 pace (about 2.3 minutes a record) K = 60 plus about 20 counted
+  records is about 3 hours. **Decided (R1, 2026-12-22): K = 60.** With K = 40, 60 or 80 the 95% interval of
+  the share of uncounted records a person reads is at most plus or minus 15, 13 or 11
+  points.
+- **Gate, kept as the user fixed it on 2026-12-09:** at least 25% of the 200 records get a
+  counted answer, and among counted answers where the person also reads a confident
+  number, at least 90% agree (85% to 90% unclear, below 85% fail; a suffix difference
+  counts as disagreement). Not lowered.
+- **Also reported, with the reading fixed now.** `R`: the share of all 200 records for
+  which a person reads a confident number (the counted answers read confidently plus the
+  uncounted records' sampled share scaled to their number), with its interval. `A/R`: the
+  counted share over `R`.
+  - `A` at least 25% and agreement at least 90%: the bar is met.
+  - `A` below 25% and `R` below 25%: the bar as written is out of reach for these
+    records whatever the model does. Nothing is tuned; the user decides whether the bar
+    suits them.
+  - `A` below 25%, `R` at least 25% and `A/R` below one half: the model misses numbers a
+    person reads. Work on the method is justified, on the kinds of record the sample shows.
+  - Anything else: the user decides. **Decided (R2, 2026-12-22): these thresholds, as written.**
+- **Counted answers where the person found no number at the entrance** (3 of the pilot's
+  21) are reported next to the gate. The gate counts agreement among confident readings
+  only, as before, so those 3 did not count against the model: with them the pilot's
+  agreement would have been 14 of 17 (82%). **Decided (R3, 2026-12-22):** the gate stays as
+  fixed; they are reported beside it, not counted as disagreements.
+- **Built for this (free, tests with synthetic sheets, 2026-12-22):**
+  `blind_test.py pilot-sheet --uncounted K` adds the random uncounted records;
+  `compare` tallies the person's reading of the uncounted rows and prints a `retest`
+  block: `R`, `A/R` with 95% Wilson intervals, the reading above (`bar_met`,
+  `bar_out_of_reach_for_these_records`, `model_misses_numbers_a_person_reads` or
+  `the_user_decides`) and whether an interval crosses a threshold. It assumes the
+  uncounted rows on the sheet are the random sample `--uncounted` drew.
+
 ## Phase 2: cost and speed (no change to what the model sees)
 
 ### WP4: prompt caching
