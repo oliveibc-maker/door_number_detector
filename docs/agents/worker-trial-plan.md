@@ -2,8 +2,8 @@
 
 Created: 2026-12-22. Audience: the user, who decides and runs the paid steps, and a coding
 agent that later builds the small code in "Built first". Follows WP5 in
-`docs/agents/application-plan.md` and the driver `core/street_driver.py`. **Status: T1 to
-T7 are decided (the user, 2026-12-22); T8 is open.** Decisions that are the user's are
+`docs/agents/application-plan.md` and the driver `core/street_driver.py`. **Status: T1 and T3
+to T7 are decided, T8 is done, and T2 is reopened (2026-12-22).** Decisions that are the user's are
 marked **Decision**. No paid or live call is made by whoever writes or builds this; the
 user runs the arms, each on their own go, and A5 on its own go after A4.
 
@@ -30,11 +30,13 @@ calls, 25.9 million gross input tokens, 1,240 Street View images, 339 aerial pho
 
 Four things can be the limit, and each has a different remedy:
 
-1. **The gateway**: the user says its only true limit is a $200 token budget, and no
-   request or token rate limit is known. A busy gateway may still answer 429, and it is
-   shared company infrastructure, so a burst may disturb other people. The budget meter
-   reads $0 used after about 55 million tokens of Sonnet runs, so it does not track this
-   model and cannot size anything (see "Cost at the list price").
+1. **The gateway.** The user was told its only limit is a $200 token budget. The probes of
+   2026-12-22 (below) show token limits as well: 500,000 tokens and 500 requests per 60
+   seconds on the model, and a team-member limit of 1,000,000 tokens whose period is not
+   given. The team-member counter counts tokens read from the cache in full. A worker sends
+   about 205 thousand gross tokens a minute, so if that period is a minute the limit allows
+   about 5 workers. The gateway is shared company infrastructure, so a burst may also
+   disturb other people.
 2. **Google**: per-minute quotas of the Street View and Maps APIs on the project's key.
 3. **The DGT aerial service**: a public service with no stated limits; D5 of the
    application plan already asks whether 4 million requests are acceptable.
@@ -43,19 +45,32 @@ Four things can be the limit, and each has a different remedy:
 
 ## Before the trial (free, nothing sent)
 
-- **P0a, the gateway** (settled by the user, 2026-12-22): the only limit is a $200 token
-  budget; no rate limit is known. Open and optional: why the meter reads $0, probably
-  because no price is set for the model name `Core: Claude Sonnet 5.5`, in which case the
-  $200 never triggers although the provider still bills. One call that reads the
-  gateway's cost header for its answer would show whether the gateway prices the model
-  (about a tenth of a cent, on the user's go), and settles D1 as a side effect.
+- **P0a, the gateway: probed 2026-12-22** (T8 and a two-call cache probe, about $0.053 in
+  all; the counts are in `cost-header-probe-2026-12-22.json` and
+  `cache-limits-probe-2026-12-22.json` in `~/dnd-eval-envs/h2`).
+  - **It prices the model at the list price.** The cost it reports for a call equals the
+    list-price estimate to the digit, cache reads at $0.10 and writes at $2.50 per million.
+    D1 is answered.
+  - **The key's spend reads about $40** (39.96 and 40.01 in two answers; its servers lag
+    each other). The key's maximum budget is not in the headers, so the $200 is the user's
+    word, not confirmed here. The five Sonnet runs (513 records) therefore cost at most
+    about $0.08 a record, and the uncached $0.33 is excluded.
+  - **Token limits.** The 500,000 per 60 seconds counter read 499,900 after calls of 218
+    and of 20,000 tokens alike, so it does not follow our tokens as far as the header shows;
+    whether it is enforced is unknown. The team-member counter (1,000,000) dropped by
+    20,079 on a call of 20,088 tokens, 20,042 of them read from the cache: cached tokens
+    count in full. The pilot's 30 million tokens in 2.7 hours drew no refusal, so the team
+    limit is not 1 million an hour.
 - **P0b, Google**: the per-minute quotas of the project in the Cloud console (Street View
   Static, Maps Static).
 - **P0c, DGT**: nothing to ask for a trial of a few hundred requests; D5 stays open for
   the full job.
 
-**Decision (T2):** settled: there is no rate limit to ask about. The gateway's owners can
-still be told the size of the trial, since the gateway is shared.
+**Decision (T2), reopened:** ask the gateway's owners the period of the team-member limit,
+whether it and the 500,000 limit are enforced, and whether they can be raised. The trial need
+not wait: A1 to A3 stay under the team-member limit even if its period is a minute (see
+"Load on the token limits"), and A4 is where it would show, which is what the arm is for.
+A refusal that outlasts the retries ends a worker and fails the arm under rule 1.
 
 ## Built first (2026-12-22; small code, no change to what the model sees)
 
@@ -106,6 +121,13 @@ not part of the $200. Costs of the gateway's tokens are in "Cost at the list pri
 **A5 is not part of the first go.** 16 workers may need 2 to 4 GB beside two other jobs; it
 runs only after A4 passes, with the memory of A4 read first, and on its own go.
 
+**Load on the token limits**, at about 205 thousand gross tokens a minute per worker
+(cached tokens counted in full), against a team-member limit of 1.0 million and, if it
+were enforced, a model limit of 0.5 million: A1 0.2 million, A2 0.4, A3 0.8, A4 1.6, A5 3.3.
+If the team limit is per minute and enforced, A4 is the first arm to exceed it, so N\*
+would be about 4. Requests are not near their limit: 12 a minute a worker, so 186 at 16
+workers against 500.
+
 **Commands** (the user runs them; the first line of each arm without `--confirm-spend`
 prints the plan and sends nothing):
 
@@ -135,11 +157,10 @@ driver's terminal to stop: each worker finishes its record and ends.
 
 ## Cost at the list price
 
-The gateway's own price is not known (D1) and its meter reads $0, so the arms are costed at
-Anthropic's list price for Claude Sonnet 5.5, which the gateway's price may differ from: $2 per
-million input tokens, $10 per million output tokens, $0.10 per million read from the cache,
-and $2.50 per million written to it (the usual 1.25 times; the cache probe showed
-5-minute writes). Per record: 153 thousand gross input tokens and about 2 thousand output
+The gateway prices the model at Anthropic's list price for Claude Sonnet 5.5, as its own
+cost header showed on 2026-12-22: $2 per million input tokens, $10 per million output
+tokens, $0.10 per million read from the cache, and $2.50 per million written to it (5-minute
+writes; the gateway billed both as listed). Per record: 153 thousand gross input tokens and about 2 thousand output
 tokens (the pilot: 0.39 million over 200 records, reasoning included).
 
 - **With the cache, as the probe showed it works** (each call reads the call before and
@@ -151,9 +172,9 @@ tokens (the pilot: 0.39 million over 200 records, reasoning included).
 - **Without any caching:** 153 thousand at $2 plus the output, **about $0.33 a record**.
 
 At those figures: the trial without A5 (136 records) costs about **$14**, or $44 without
-the cache; with A5 (232 records) about **$24**, or $76. The five Sonnet runs so far (513
-records) would have cost about $53, or $168 without the cache. $200 buys about 1,900
-records with the cache and about 610 without. The 1.13 million records of the application
+the cache; with A5 (232 records) about **$24**, or $76. The key's spend, about $40, bounds
+the five Sonnet runs so far (513 records) at about $0.08 a record, below the model's $0.10.
+$200 buys about 1,900 records with the cache and about 610 without. The 1.13 million records of the application
 plan would cost on the order of $117,000 with the cache: the budget decides how many
 records can be afforded, the number of workers only how fast they run.
 
@@ -188,8 +209,8 @@ that bites at 40 workers is invisible at 16, so the 50-worker figure of the appl
 plan stays unproven until an arm at that size has passed.
 
 **Spend ceiling (accepted by the user, 2026-12-22):** the trial stops when its tokens,
-costed at the list price, reach **$30**. The meter cannot be used, so after each arm the
-dollars are worked out from `merge` of every arm run so far: tokens read from the cache
+costed at the list price, reach **$30**. The key's spend header lags between the
+gateway's servers, so after each arm the dollars are worked out from `merge` of every arm run so far: tokens read from the cache
 x $0.10, written x $2.50, uncached x $2.00, output (`gateway_output_tokens` in
 `paid_requests`) x $10, per million. The next arm starts only if its records, at the
 dollars per record measured so far, keep the total under the ceiling. If the cache does
@@ -203,29 +224,29 @@ and this rule stops the ramp before A4. A small addition could print the estimat
   limit asks for a higher quota or a rate-limited queue; Google asks for a quota raise; the
   DGT service asks for D5 or a local copy of the photographs; memory asks for a bigger
   machine.
-- **The time of the job** is `records x 45 s / N*`: with N\* = 8 that is about 74 days for
-  1.13 million records, with 16 about 37, with 50 about 12. The business can then judge
+- **The time of the job** is `records x 45 s / N*`: with N\* = 4 that is about 147 days for
+  1.13 million records, with 8 about 74, with 16 about 37, with 50 about 12. The business can then judge
   whether it is worth running, or for how many records.
 - **A second trial**, at 32 and 50 workers, only if N\* = 16, on a machine with the
   memory, on rows from a second sheet (the pilot's `n6` dev rows are an option, 200 rows),
-  and after the gateway's owners were told that size.
+  and after the gateway's owners raised the limits to that size.
 
 ## Decisions for the user
 
 | # | Decision | Recommendation |
 |---|---|---|
 | T1 | Build the two additions before the trial | Done, 2026-12-22. |
-| T2 | Ask the gateway's owners about rate limits | Settled 2026-12-22: the user says the only limit is the $200 budget. |
+| T2 | Ask the gateway's owners about the token limits | **Reopened 2026-12-22.** The probes show a team-member limit of 1,000,000 tokens and a model limit of 500,000 per 60 seconds: ask the period, whether they are enforced, and whether they can be raised. The trial need not wait. |
 | T3 | Rows: the confirmation sheet, reused, with nothing scored | **Accepted 2026-12-22.** It spares the reserves. |
 | T4 | The rules above (1.25 times, 15%, 0.7, A1 and A6 brackets) | **Accepted 2026-12-22.** |
 | T5 | Arms up to A4 (8 workers) first, A5 on its own go | **Accepted 2026-12-22**, given the memory of this PC. |
 | T6 | Run here, under `nice` | **Accepted 2026-12-22** for A1 to A4. A5 and a second trial need a closer look at memory. |
 | T7 | The spend ceiling, $30 at list price, worked out from `merge` | **Accepted 2026-12-22.** Expected $14 to $24, so it leaves room and stops a cache that does not work. |
-| T8 | One call to read the gateway's cost header, to see whether it prices the model | Yes, before A1; about a tenth of a cent, and it answers D1. |
+| T8 | One call to read the gateway's cost header, to see whether it prices the model | **Done 2026-12-22**, with a two-call cache probe: it prices at list ($2 and $10, cache $0.10 and $2.50), and D1 is answered. |
 
 ## After the trial
 
 Record the arms' counts, N\*, which service gave, and the dollars at list price against what
-the gateway's meter shows (if it moves), in `docs/agents/application-plan.md` under WP5,
+the key's spend header shows, in `docs/agents/application-plan.md` under WP5,
 and update its "Time" row and the cost per record. Delete the arm folders and any copied sheet from
 `~/dnd-eval-envs/h2` (they hold real coordinates and images) once the counts are recorded.
