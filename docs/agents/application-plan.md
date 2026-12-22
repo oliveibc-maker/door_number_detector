@@ -376,12 +376,59 @@ folder and one process per folder, as `AGENTS.md` says, and scales by running se
 processes, each on its own street range and its own folder.
 
 - A driver that splits a list of streets into N ranges and starts N processes, each
-  resumable (finished records are skipped, as now).
+  resumable (finished records are skipped, as now). **Built 2026-12-22, see below.**
 - The token cap per folder is set per batch.
 - Measure, in the pilot or a short trial with the user's go: the gateway's rate limit,
   the DGT service's response under N parallel callers, Google's limits. Pick N from that.
 - Back off and retry on the gateway's 408/429/5xx (already done) and on map-service
   connection errors (the confirmation run stopped once on one; add the retry).
+  **Built 2026-12-22, see below.**
+
+#### Built (2026-12-22): the driver and the map retry
+
+`core/street_driver.py`, `python -m door_number_detector.core.street_driver run|status|merge`.
+
+- **Split.** `run TARGETS --output ROOT --workers N` reads the targets as the agent does,
+  deals them round-robin into `ROOT/shard-001` to `shard-N` (a sheet per shard with the
+  original row ids and map links, so a case keeps its id and the merged answers match a
+  single-process run), and writes `driver.json` with the worker count and a hash of the
+  targets. The same command resumes; other targets or another `--workers` are refused,
+  because the finished records would not be where the new split looks. Round-robin and not
+  contiguous ranges, so that a slow street or area does not fall on one worker. The plan
+  said "streets"; the agent's targets carry no street id, and the shards are folders of
+  the agent, which share nothing across folders anyway.
+- **Workers.** One `street_agent run` process per shard that still has records, started
+  2 seconds apart, in its own process group, log in `shard-*/run.log`. The agent's
+  settings pass through unchanged (the folder guard in each shard still checks them), so
+  the confirmation stays valid. `--max-input-tokens` is the agent's cap per folder: each
+  worker has it, the total allowed is N times it, and the plan prints both.
+- **Without `--confirm-spend`** it prints the plan and writes nothing: records still to do,
+  the most Street View images and cost, gateway calls, the token cap per worker and in
+  all. It needs no key.
+- **Stopping.** The agent's run loop ends before the next record when a `STOP` file is in
+  its output folder, with `stopped_on_request` in its summary and exit code 0. The driver
+  uses it: Ctrl-C makes each worker finish its record and end (a second Ctrl-C ends them at
+  once and the record under way runs again), and a worker that fails (token cap, gateway
+  error) asks the others to stop the same way, so a refused key or a rate limit is not
+  hammered by N workers. Stale `STOP` files are removed at the next start. One driver per
+  `ROOT`: a lock file with its process id, taken over only if that process is gone
+  (POSIX). Stop the driver with Ctrl-C, not by killing it, or the workers keep running.
+- **Results.** `merge ROOT` (and the end of every `run`) writes `ROOT/answers.xlsx`, all
+  workers' answers in the original order, for `blind_test.py`, and prints the agent's own
+  run summary over the summed ledgers, including the cache split. `status ROOT` only
+  reads: records done per worker, tokens, whether a driver runs.
+- **Map retry.** `GoogleMaps` and `AerialPhotos` now retry a request up to five times
+  (2, 4, 8 ... seconds) on a dropped connection or a 408, 429 or 5xx answer; an answer
+  still bad after that stops the run as before, with the same plain error. The model's
+  input is unchanged.
+- **Checked.** Unit tests with fake processes and a fake clock, a loopback server that
+  answers 503 twice, and by hand with real processes and a stub in place of the agent (no
+  spend): a full run, a real Ctrl-C and resume, a failing worker, a second driver on the
+  same folder.
+- **Not done, needs your go and is a paid or live measurement:** the gateway's rate limit
+  under N workers, the DGT service under N parallel callers, Google's limits; N is chosen
+  from them. A first trial can run the driver on a few dozen records with 2, 4 and 8
+  workers and compare records per hour, cost, and the share of 429 answers in the logs.
 
 ## Phase 3: the application (only if phase 1 passes)
 

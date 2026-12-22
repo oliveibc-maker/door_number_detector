@@ -1,9 +1,12 @@
 import base64
 import importlib.util
 import json
+import os
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import mock
@@ -823,6 +826,42 @@ class StreetAgentTests(unittest.TestCase):
         sheet = load_workbook(self.root / "out" / "answers.xlsx")["rows"]
         self.assertEqual([sheet["H1"].value, sheet["H2"].value], ["EVIDENCE", "read"])
 
+    def test_a_stop_file_ends_the_run_before_the_next_record(self):
+        class Stopping(Gateway):
+            """Asks for a stop while the first record is being worked."""
+
+            def post(self, url, json=None, **kwargs):
+                (root / "out" / agent.STOP_FILE).write_text("", encoding="utf-8")
+                return super().post(url, json=json, **kwargs)
+
+        root = self.root
+        gateway = Stopping(answer("4801"))
+
+        code, output, errors = self.confirmed_run(gateway)
+
+        self.assertEqual(code, 0, errors)  # a stop that was asked for is not a failure
+        summary = json.loads(output[output.index("{") :])
+        self.assertEqual(summary["records_done"], 1)  # the record under way was finished
+        self.assertTrue(summary["stopped_on_request"])
+        self.assertNotIn("stopped", summary)
+
+    def test_a_stop_file_found_at_the_start_works_no_record(self):
+        (self.root / "out").mkdir()
+        (self.root / "out" / agent.STOP_FILE).write_text("", encoding="utf-8")
+        gateway = Gateway(answer("4801"))
+
+        code, output, errors = self.confirmed_run(gateway)
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(gateway.requests, [])
+        self.assertEqual(json.loads(output[output.index("{") :])["records_done"], 0)
+
+    def test_without_a_stop_file_the_run_does_not_say_it_stopped(self):
+        code, output, errors = self.confirmed_run(Gateway(answer("4801")))
+
+        self.assertEqual(code, 0, errors)
+        self.assertNotIn("stopped_on_request", json.loads(output[output.index("{") :]))
+
     def test_a_folder_does_not_mix_settings(self):
         self.confirmed_run(Gateway(answer("4801")))
 
@@ -959,6 +998,76 @@ class GoogleMapsTests(unittest.TestCase):
 
         with self.assertRaisesRegex(agent.AgentError, "REQUEST_DENIED"):
             self.maps(session).street_address(LATITUDE, LONGITUDE)
+
+
+class MapRetryTests(unittest.TestCase):
+    """A dropped connection or a busy map service must not end a run of days."""
+
+    def test_the_default_sessions_retry_transient_failures(self):
+        for name, session in (
+            ("road maps", agent.GoogleMaps("synthetic-key")._session),
+            ("aerial photographs", agent.AerialPhotos()._session),
+        ):
+            with self.subTest(name):
+                for url in ("https://maps.example/x", "http://maps.example/x"):
+                    retry = session.get_adapter(url).max_retries
+                    self.assertEqual(retry.total, 5)
+                    self.assertEqual(retry.connect, 2)
+                    self.assertIn(503, retry.status_forcelist)
+                    self.assertIn(429, retry.status_forcelist)
+                    self.assertFalse(retry.raise_on_status)  # the last answer reaches our check
+
+    def serve(self, statuses):
+        """A loopback server answering with the given statuses, then 200 with a picture."""
+        picture = BytesIO()
+        Image.new("RGB", (8, 8), "white").save(picture, format="PNG")
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path.split("?")[0])
+                status = statuses.pop(0) if statuses else 200
+                body = picture.getvalue() if status == 200 else b""
+                self.send_response(status)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/map", seen
+
+    def test_a_busy_service_is_tried_again_and_the_map_arrives(self):
+        url, seen = self.serve([503, 429])
+        with (
+            mock.patch.object(agent, "MAP_RETRY_BACKOFF_S", 0),
+            mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}),
+            mock.patch.object(agent.GoogleMaps, "STATIC_URL", url),
+        ):
+            image = agent.GoogleMaps("synthetic-key").road_map(LATITUDE, LONGITUDE, 20)
+
+        self.assertEqual(image.size, (8, 8))
+        self.assertEqual(len(seen), 3)
+
+    def test_a_service_that_stays_down_still_ends_in_a_plain_error(self):
+        url, seen = self.serve([503] * 20)
+        with (
+            mock.patch.object(agent, "MAP_RETRY_BACKOFF_S", 0),
+            mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}),
+            mock.patch.object(agent.GoogleMaps, "STATIC_URL", url),
+        ):
+            with self.assertRaisesRegex(agent.AgentError, "HTTP 503"):
+                agent.GoogleMaps("synthetic-key").road_map(LATITUDE, LONGITUDE, 20)
+
+        self.assertEqual(len(seen), 6)  # the first try and five more
 
 
 if __name__ == "__main__":

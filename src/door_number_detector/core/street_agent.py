@@ -35,6 +35,8 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font
 from PIL import Image, ImageDraw, ImageFont, ImageStat
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from door_number_detector.core.address_points import AddressPoint, AddressPoints
 from door_number_detector.core.capture import IMAGE_COST_EUR, _outside_repository, _valid_rows
@@ -350,6 +352,27 @@ def draw_overlay(
     return canvas
 
 
+STOP_FILE = "STOP"  # in an output folder: finish the record under way, then end the run
+MAP_RETRY_BACKOFF_S = 2  # a retry waits this long times 1, 2, 4, ... (urllib3)
+
+
+def _retrying(session: requests.Session) -> requests.Session:
+    """A map request that dropped in transit, or came back 408, 429 or 5xx, is tried again
+    up to five times, so one lost connection does not stop a run of days. An answer that is
+    still bad after that reaches the caller, which turns it into an AgentError."""
+    retry = Retry(
+        total=5,
+        connect=2,
+        backoff_factor=MAP_RETRY_BACKOFF_S,
+        status_forcelist=(408, 429, 500, 502, 503, 504),
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
 class GoogleMaps:
     """The two Google requests the Street View client does not make."""
 
@@ -359,7 +382,7 @@ class GoogleMaps:
     def __init__(self, api_key: str, https_proxy: str = "", *, session=None):
         self._key = api_key
         if session is None:
-            session = requests.Session()
+            session = _retrying(requests.Session())
             if https_proxy:
                 session.proxies.update({"http": https_proxy, "https": https_proxy})
         self._session = session
@@ -426,7 +449,7 @@ class AerialPhotos:
 
     def __init__(self, *, session=None):
         if session is None:
-            session = requests.Session()
+            session = _retrying(requests.Session())
             session.trust_env = False  # HTTPS_PROXY on 402 is for Google only
         self._session = session
 
@@ -1301,10 +1324,14 @@ def _run(args, targets: Sequence[Target], folder: Path) -> tuple[dict[str, objec
     )
     store = Store(folder)
     stopped = ""
+    stop_requested = False
     for target in targets:
         path = folder / "cases" / f"{target.case}.json"
         if path.is_file():
             continue
+        if (folder / STOP_FILE).exists():
+            stop_requested = True
+            break
         try:
             answer, views = work_record(
                 target,
@@ -1328,6 +1355,8 @@ def _run(args, targets: Sequence[Target], folder: Path) -> tuple[dict[str, objec
     result = run_summary(targets, _answers(folder, targets), store)
     if stopped:
         result["stopped"] = stopped
+    if stop_requested:
+        result["stopped_on_request"] = True  # not a failure: the exit code stays 0
     return result, 1 if stopped else 0
 
 
