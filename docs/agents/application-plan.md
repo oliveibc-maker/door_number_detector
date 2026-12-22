@@ -281,6 +281,52 @@ user will not read a sample of those 179 and does not want the bar changed.
 - **Still unused:** `C:\dnd\eval\n6\holdout.xlsx` (50 no-number rows) and
   `C:\dnd\eval\n4\holdout.xlsx` (35 rows).
 
+### Coverage count (2026-12-22): imagery does not explain the low answered share
+
+The pilot's rows and its answers file no longer exist (its run folder was deleted on this
+PC on 2026-12-09; `C:\dnd\eval\n6` and the answers file are gone from 402), so its 83
+"cannot tell" records could not be counted. `scripts/answer_coverage.py` (free Street
+View metadata requests, counts only, the agent's own `nearby_panoramas`) was run on 402
+on two other sets. `n7` is a fresh draw of records without a number, made as the pilot's
+was (`eval_extract --no-number --rows-per-street 2 --seed 7`: 200 dev rows and 50
+holdout rows, 2 random draws, 2,324 rows sampled, 482 streets).
+
+| Nearest panorama within 45 m | Confirmation (169 numbered rows) | `n7` (200 rows without a number) |
+|---|---|---|
+| None | 19 (11%) | 32 (16%) |
+| Over 20 m away | 31 (18%) | 27 (13.5%) |
+| Within 20 m | 119 (70%) | 141 (70.5%) |
+
+The confirmation's outcomes by coverage:
+
+| Nearest panorama | Records | Counted | Cannot tell | Number, not counted | No number |
+|---|---|---|---|---|---|
+| Within 20 m | 119 | 53 (45%) | 2 (2%) | 58 | 6 |
+| Over 20 m | 31 | 5 (16%) | 6 (19%) | 16 | 4 |
+| None | 19 | 2 (11%) | 13 (68%) | 4 | 0 |
+
+- **The coverage mix is the same.** The share with a panorama within 20 m is 70% in both;
+  the 5 points more without any panorama in `n7` are within chance (z about 1.3).
+- **Imagery does not explain 10.5% against 35.5%.** The confirmation's counted share by
+  coverage group, applied to `n7`'s mix, predicts about 35% counted answers; the pilot got
+  10.5%.
+- **Estimate, taking `n7` as a stand-in for the pilot's rows** (the same kind of draw, not
+  the same rows): about 20 of the pilot's 83 "cannot tell" records had no imagery and about
+  60 had it, which is about 36% of the records with a panorama against 5% (8 of 150) in
+  the confirmation.
+- **The model's notes agree with the metadata.** 12 of the confirmation's 21 "cannot tell"
+  notes say there is no Street View, and the metadata finds none for 13.
+- **Limits.** `n7` is not the pilot's sample, so the pilot's own coverage may differ by a
+  few points; imagery may have changed since 2026-12-09; one metadata request timed out
+  (`ReadTimeout`), which can undercount the panoramas of at most one `n7` record.
+- **Not shown:** whether the records that have imagery and got no counted answer have a
+  number to read. That would need a person to read them, which the user has ruled out. The
+  bar and the invalidation of the pilot stand; no run is proposed.
+- **Files.** `n7` (on 402, `C:\dnd\eval\n7`) has had no model run. The `n6` holdout no
+  longer exists. The `n7` workbooks hold real coordinates and belong on the cleanup list;
+  the checkpoints next to the workbooks and the two result files `confirm-coverage.json` and
+  `n7-coverage.json` hold counts only.
+
 ## Phase 2: cost and speed (no change to what the model sees)
 
 ### WP4: prompt caching
