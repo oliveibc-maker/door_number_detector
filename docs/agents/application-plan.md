@@ -447,10 +447,17 @@ processes, each on its own street range and its own folder.
     after five tries stops it).
   - At 8 workers the 1.13 million records take about 80 to 100 days and about $95,000 in
     gateway tokens at list price, if the aerial service stays fast.
+  - The aerial service was timed again at 15:14 to 15:18 (33 sequential requests, no
+    spend, none of them on a record's coordinates): a mean of 0.92 to 0.96 seconds a
+    request, so it had recovered about 2.5 hours after the slow spell. Whether our burst
+    caused that spell is still unknown, and single requests say nothing about 16 workers.
+    On a plain session 3 of 22 requests failed at once with a `ConnectionError` (the one
+    whose text was recorded was `RemoteDisconnected`, a reused connection the server had
+    closed); through the agent's own retrying session 11 of 11 were answered, so the retry
+    should absorb it, which was not proved.
   - Open: the gateway owners' questions (T2: the period and enforcement of the 1,000,000
-    token team-member limit), a free timing of a few aerial requests to see whether the
-    service recovers, and whether to re-run the 16-worker arm (about $9.3, over the $30
-    ceiling).
+    token team-member limit), and whether to re-run the 16-worker arm (about $9.3, over the
+    $30 ceiling).
 
 ## Phase 3: the application (only if phase 1 passes)
 

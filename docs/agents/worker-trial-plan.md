@@ -244,7 +244,7 @@ and this rule stops the ramp before A4. A small addition could print the estimat
 | T6 | Run here, under `nice` | **Accepted 2026-12-22** for A1 to A4. A5 and a second trial need a closer look at memory. |
 | T7 | The spend ceiling, $30 at list price, worked out from `merge` | **Accepted 2026-12-22.** Expected $14 to $24, so it leaves room and stops a cache that does not work. |
 | T8 | One call to read the gateway's cost header, to see whether it prices the model | **Done 2026-12-22**, with a two-call cache probe: it prices at list ($2 and $10, cache $0.10 and $2.50), and D1 is answered. |
-| T9 | After the trial: time a few aerial requests now and later, and re-run A5 | Open. The timing is free and tells whether the aerial service recovers; an A5 re-run needs a higher ceiling (about $9.3 against $9.30 left) and a fast service, so not before the timing. |
+| T9 | After the trial: time a few aerial requests now and later, and re-run A5 | **Timing done 2026-12-22, 15:14 to 15:18**: the aerial service was fast again (see "Results"). The A5 re-run is open: it needs a higher ceiling (about $9.3 against $9.30 left) and a fast service, and it would not by itself tell whether our burst caused the slow spell. |
 
 ## Results (2026-12-22)
 
@@ -307,13 +307,32 @@ Mean wait per request, in milliseconds, and its ratio to A1's:
 - One Street View camera lookup answered `UNKNOWN_ERROR` in A4; the worker used the
   requested coordinate and went on. It did not recur.
 
+**The aerial service timed afterwards (2026-12-22, 15:14 to 15:18).** It was timed with
+one throwaway script, not kept in the repository: 33 requests in three runs, one at a time
+with 5 seconds between them, using the agent's own aerial request at zooms 19 and 20, on
+public squares in five cities and not on any record's coordinates. No spend.
+
+- The service was fast again: a mean of 0.92 to 0.96 seconds a request in each run, from
+  0.77 to 1.46 seconds. A1's mean was 0.76 seconds, A6's 6.5 and A5's 28. This is about 1.2
+  times A1's, with a different request mix, so it is not a check against the rules.
+- Repeating an identical request was no faster, so the server does not seem to cache.
+- On a plain session with no retry, 3 of 22 requests failed within 4 to 10 milliseconds
+  with a `ConnectionError`. The text was recorded for only one of them (the second run):
+  `RemoteDisconnected`, the server closing a connection the client then reused; the other
+  two look the same but were not recorded. The run through the agent's own session, with
+  its retry, had 11 of 11 answered. That suggests the retry absorbs this, but the run does
+  not show whether it retried, so it is not proved.
+- The service had recovered about 2.5 hours after A6. Whether our burst left a lingering
+  penalty or the slow spell was independent of us is still unknown, and 33 single requests
+  say nothing about 16 workers.
+
 **What it does not establish.**
 
 - **16 workers.** A5 is inconclusive: the aerial service was slow for reasons that may or
-  may not have been our burst, and nothing separates the two. It could be told apart by
-  timing a few sequential aerial requests now and again later (free, a handful of requests
-  to a public service), and by an A5 re-run when the service is fast, which would cost
-  about $9.3 and does not fit the ceiling with $9.30 left unless the user raises it.
+  may not have been our burst, and nothing separates the two. The timing at 15:14 found
+  the service fast again, which does not tell the causes apart. An A5 re-run when the
+  service is fast would show whether 16 workers hold; it would cost about $9.3 and does not
+  fit the ceiling with $9.30 left unless the user raises it.
 - **Anything above 1.3 million gross tokens a minute** on the gateway.
 - **N\*** is therefore "at least 8, measured while the aerial service was fast". A4's pass
   is provisional, because the baseline did not hold for every service; the gateway's did.
