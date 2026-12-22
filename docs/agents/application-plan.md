@@ -429,6 +429,8 @@ processes, each on its own street range and its own folder.
   under N workers, the DGT service under N parallel callers, Google's limits; N is chosen
   from them. A first trial can run the driver on a few dozen records with 2, 4 and 8
   workers and compare records per hour, cost, and the share of 429 answers in the logs.
+  A draft of that trial, with its arms, cost, rules and decisions, is in
+  `docs/agents/worker-trial-plan.md`.
 
 ## Phase 3: the application (only if phase 1 passes)
 
