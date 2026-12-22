@@ -2,8 +2,9 @@
 
 Created: 2026-12-22. Audience: the user, who decides and runs the paid steps, and a coding
 agent that later builds the small code in "Built first". Follows WP5 in
-`docs/agents/application-plan.md` and the driver `core/street_driver.py`. **Status: T1 and T3
-to T7 are decided, T8 is done, and T2 is reopened (2026-12-22).** Decisions that are the user's are
+`docs/agents/application-plan.md` and the driver `core/street_driver.py`. **Status: the trial ran
+on 2026-12-22 (arms A1 to A6, results below). T2, the gateway owners' questions, and D5, the DGT
+service, stay open.** Decisions that are the user's are
 marked **Decision**. No paid or live call is made by whoever writes or builds this; the
 user runs the arms, each on their own go, and A5 on its own go after A4.
 
@@ -243,10 +244,98 @@ and this rule stops the ramp before A4. A small addition could print the estimat
 | T6 | Run here, under `nice` | **Accepted 2026-12-22** for A1 to A4. A5 and a second trial need a closer look at memory. |
 | T7 | The spend ceiling, $30 at list price, worked out from `merge` | **Accepted 2026-12-22.** Expected $14 to $24, so it leaves room and stops a cache that does not work. |
 | T8 | One call to read the gateway's cost header, to see whether it prices the model | **Done 2026-12-22**, with a two-call cache probe: it prices at list ($2 and $10, cache $0.10 and $2.50), and D1 is answered. |
+| T9 | After the trial: time a few aerial requests now and later, and re-run A5 | Open. The timing is free and tells whether the aerial service recovers; an A5 re-run needs a higher ceiling (about $9.3 against $9.30 left) and a fast service, so not before the timing. |
+
+## Results (2026-12-22)
+
+Six arms ran between 11:34 and 12:48, each in its own folder, on the first rows of the
+confirmation sheet, with the confirmation's flags and 4 million gross tokens as the cap per
+worker. All six ended with exit 0 and no worker error. Counts only; the arms' folders and
+summaries are in `~/dnd-eval-envs/h2` (`wt-a1` to `wt-a6`).
+
+| Arm | Workers | Rows | Seconds | Records an hour | Gross tokens a minute | Gateway at list price | Street View |
+|---|---|---|---|---|---|---|---|
+| A1 | 1 | 12 | 570 | 75.8 | 162 thousand | $0.89 | EUR 0.49 |
+| A2 | 2 | 16 | 520 | 110.8 | 332 thousand | $1.46 | EUR 0.84 |
+| A3 | 4 | 32 | 530 | 217.4 | 567 thousand | $2.64 | EUR 1.50 |
+| A4 | 8 | 64 | 480 | 480.0 | 1,299 thousand | $5.35 | EUR 3.10 |
+| A5 | 16 | 96 | 720 | 480.0 | 1,222 thousand | $9.32 | EUR 4.52 |
+| A6 | 1, the rows of A1 again | 12 | 770 | 56.1 | 155 thousand | $1.04 | EUR 0.58 |
+
+Mean wait per request, in milliseconds, and its ratio to A1's:
+
+| Arm | Gateway call | Street View image | Road map | Aerial photo (DGT) |
+|---|---|---|---|---|
+| A1 | 4,511 | 537 | 278 | 763 |
+| A2 | 4,439 (0.98) | 468 (0.87) | 278 (1.00) | 684 (0.90) |
+| A3 | 4,455 (0.99) | 553 (1.03) | 276 (0.99) | 730 (0.96) |
+| A4 | 4,111 (0.91) | 428 (0.80) | 262 (0.94) | 805 (1.06) |
+| A5 | 4,312 (0.96) | 427 (0.80) | 249 (0.90) | 28,443 (37.3) |
+| A6 | 4,527 (1.00) | 411 (0.77) | 224 (0.81) | 6,530 (8.56) |
+
+**Verdicts under the accepted rules.**
+
+- **A2, A3 and A4 pass against A1.** No worker ended with an error, every wait is at most
+  1.06 of A1's, and records an hour are 0.73, 0.72 and 0.79 of `N x` A1's (floor 0.70).
+  The first two sit close to the floor because each worker has only 8 records and the last
+  one runs alone for a while; the waits show no throttling.
+- **A5 fails rules 2 and 3**, with the aerial wait at 37.3 times and records an hour at 0.40
+  of `N x` A1's. The gateway (0.96), Street View (0.80) and the road map (0.90) were normal,
+  and no worker ended with an error.
+- **A6 fails the check on the baseline.** The rule needs A1 and A6 to agree within 15% for
+  every service. The gateway agrees (1.00). Street View (0.77) and the road map (0.81) were
+  faster in A6, which only favours the earlier arms. The aerial photos were 8.56 times
+  slower with one worker, 24 requests at about 0.03 a second, 6.5 seconds each. So the
+  services drifted, the aerial ratios are not read, and A5's failure cannot be put down to
+  the number of workers: the aerial service was slow from about 12:20, during A5, to 12:48
+  with one worker, and fast in A1 to A4.
+
+**What the trial establishes.**
+
+- From 1 to 8 workers the work scales with flat waits while the aerial service is fast:
+  8 workers gave 480 records an hour against 76 for one, and no service refused or slowed.
+- The gateway did not refuse or slow at 1.3 million gross tokens a minute, sustained for 8
+  minutes in A4. The 500,000 per 60 seconds and 1,000,000 team-member figures of the
+  headers did not act as per-minute caps on gross tokens at that load. The period of the
+  team-member limit is still unknown (T2).
+- A worker holds 141 to 158 MB; 16 workers peaked at 2.36 GB, with at least 2.77 GB
+  available on this PC, and its load average stayed under 4 (the other jobs themselves
+  were not examined).
+- Cost at list price: $0.075 to $0.097 a record, 83% to 88% of the input tokens read from
+  the cache, 47 seconds a record for a worker. The six arms cost $20.70 of the $30 ceiling
+  and EUR 11.03 of Street View, for 232 records.
+- One Street View camera lookup answered `UNKNOWN_ERROR` in A4; the worker used the
+  requested coordinate and went on. It did not recur.
+
+**What it does not establish.**
+
+- **16 workers.** A5 is inconclusive: the aerial service was slow for reasons that may or
+  may not have been our burst, and nothing separates the two. It could be told apart by
+  timing a few sequential aerial requests now and again later (free, a handful of requests
+  to a public service), and by an A5 re-run when the service is fast, which would cost
+  about $9.3 and does not fit the ceiling with $9.30 left unless the user raises it.
+- **Anything above 1.3 million gross tokens a minute** on the gateway.
+- **N\*** is therefore "at least 8, measured while the aerial service was fast". A4's pass
+  is provisional, because the baseline did not hold for every service; the gateway's did.
+
+**What follows.**
+
+- The weak link is the aerial service, not the gateway, Google or this PC up to 8 workers.
+  Its remedy is D5 of the application plan: ask DGT, or hold a local copy of the
+  photographs for the areas worked.
+- At 8 workers the 1.13 million records take about 80 to 100 days (480 records an hour in
+  A4, which includes the short arm's tail, is the slower figure) and cost about $95,000 in
+  gateway tokens at list price, if the aerial service stays fast.
+- Before the tool runs for days, the aerial service needs either a local copy or a
+  retry-and-wait policy that survives a slow spell; today one failed request after five
+  tries stops a worker.
 
 ## After the trial
 
 Record the arms' counts, N\*, which service gave, and the dollars at list price against what
 the key's spend header shows, in `docs/agents/application-plan.md` under WP5,
-and update its "Time" row and the cost per record. Delete the arm folders and any copied sheet from
-`~/dnd-eval-envs/h2` (they hold real coordinates and images) once the counts are recorded.
+and update its "Time" row and the cost per record (done, 2026-12-22). Delete the arm folders
+`wt-a1` to `wt-a6`, their `wt-a*-summary.json` files and the two probe files
+(`cost-header-probe-2026-12-22.json`, `cache-limits-probe-2026-12-22.json`) from
+`~/dnd-eval-envs/h2` (the folders hold real coordinates and images), once the user agrees;
+the counts are in this document.

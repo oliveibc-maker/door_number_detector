@@ -20,10 +20,10 @@ neighbours, counts as an answer; every other record gets no number.
 | Uncertainty | with 60 answers the true wrong share could be near 10% or near 30% | Wilson interval, 11 of 60 |
 | Size of the job, from 10 independent random-page samples (20,234 rows) on 402 | table 9,995,083 rows; 56% usable (coordinates, status not `Sinónimo`/`Apagado`); **11.3% of all rows, 20% of the usable ones, have no digit in the door label: about 1.13 million records** (between-sample spread 0.5 points, so about 1.10 to 1.16 million) | `random_rows.py` |
 | Precision level (`NIVEL_PRECISAO`) | no-number rows are 77% level 1, 21% level 2, 1% level 3, under 1% levels 4 and 5; the numbered rows are 68% and 29%; the 169 test rows were 60% and 35%. Weighted to the no-number mix: about 39% answered, about 19% of counted answers wrong (level 1: 9 of 44 wrong, level 2: 1 of 15; far too few to tell them apart) | `random_rows.py` and `score_by_level.py` |
-| Cost per record | 153 thousand gateway input tokens (gross: the gateway counts cached tokens in them, see WP4), 8.7 gateway calls, 7.3 Street View images (EUR 0.047), one road map, two aerial photographs | confirmation run |
+| Cost per record | 153 thousand gateway input tokens (gross: the gateway counts cached tokens in them, see WP4), 8.7 gateway calls, 7.3 Street View images (EUR 0.047), one road map, two aerial photographs; measured again 2026-12-22: $0.075 to $0.097 a record in gateway tokens at list price, 83% to 88% of the input tokens read from the cache (see WP5) | confirmation run |
 | Cost per counted answer | 432 thousand input tokens and EUR 0.13 Street View | same, divided by 60 |
 | At 1.13 million records | about 173 billion input tokens, 9.8 million calls, EUR 53 thousand Street View, about 440 thousand counted answers (39%) | scaled |
-| Time | about 40 seconds per record, one record at a time: 1.13 million records would take about 1.4 years in one process, 10 days in 50 | confirmation run, scaled |
+| Time | about 40 seconds per record, one record at a time: 1.13 million records would take about 1.4 years in one process, 10 days in 50; measured 2026-12-22: about 47 seconds a record for a worker, 480 records an hour with 8 workers while the aerial service is fast, so about 80 to 100 days for 1.13 million records; 16 workers not established (see WP5) | confirmation run, scaled |
 
 What none of this shows:
 
@@ -431,12 +431,26 @@ processes, each on its own street range and its own folder.
   answers 503 twice, and by hand with real processes and a stub in place of the agent (no
   spend): a full run, a real Ctrl-C and resume, a failing worker, a second driver on the
   same folder.
-- **Not done, needs your go and is a paid or live measurement:** the gateway's rate limit
-  under N workers, the DGT service under N parallel callers, Google's limits; N is chosen
-  from them. A first trial can run the driver on a few dozen records with 2, 4 and 8
-  workers and compare records per hour, cost, and the share of 429 answers in the logs.
-  A draft of that trial, with its arms, cost, rules and decisions, is in
-  `docs/agents/worker-trial-plan.md`.
+- **Trial run 2026-12-22** (arms A1 to A6, 232 records, $20.70 of gateway tokens at list
+  price and EUR 11.03 of Street View; arms, rules, waits and verdicts in
+  `docs/agents/worker-trial-plan.md`, "Results"):
+  - From 1 to 8 workers the work scales with flat waits while the aerial service is fast:
+    8 workers gave 480 records an hour against 76 for one. The gateway did not refuse or
+    slow at 1.3 million gross tokens a minute for 8 minutes.
+  - 16 workers is **not established**. The aerial photographs (DGT) were slow from about
+    12:20 to 12:48, in the 16-worker arm and in the one-worker arm that followed it, so
+    the slowness cannot be put down to the number of workers. N\* is "at least 8, measured
+    while the aerial service was fast".
+  - The service to watch is the aerial one, not the gateway, Google or this PC up to 8
+    workers. D5 gains weight: ask DGT, or hold a local copy of the photographs for the
+    areas worked, and make a worker survive a slow spell (today a request still failing
+    after five tries stops it).
+  - At 8 workers the 1.13 million records take about 80 to 100 days and about $95,000 in
+    gateway tokens at list price, if the aerial service stays fast.
+  - Open: the gateway owners' questions (T2: the period and enforcement of the 1,000,000
+    token team-member limit), a free timing of a few aerial requests to see whether the
+    service recovers, and whether to re-run the 16-worker arm (about $9.3, over the $30
+    ceiling).
 
 ## Phase 3: the application (only if phase 1 passes)
 
